@@ -1,0 +1,5 @@
+# Strips gettext underscore markers (e.g. _Name=) from the desktop template so the
+# installed .desktop file has valid keys and default English values.
+file(READ "${INPUT}" content)
+string(REGEX REPLACE "(^|\n)_([A-Za-z]+)=" "\\1\\2=" content "${content}")
+file(WRITE "${OUTPUT}" "${content}")

@@ -6,6 +6,8 @@ Rapid Photo Downloader is a Linux desktop application that imports photos and vi
 
 ![Main window screenshot](.github/mainwindow.png)
 
+> **C++/Qt6 port:** this fork also contains a native cross-platform C++20/Qt6 rewrite in [`cpp/`](cpp/README.md) for Windows, macOS and Linux (Linux AppImage/.deb/CPack packaging included, plus Windows Inno Setup and macOS DMG scripts and GitHub Actions).
+
 ## Personal Note From the Developer
 
 This project has only ever had one software developer. My ability to work on the project is affected by my having Long Covid. If you notice slow progress in responding to pull requests and issues, my health is the most likely reason. Sorry about that.

@@ -1,0 +1,160 @@
+#pragma once
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QMainWindow>
+#include <QVector>
+
+#include <atomic>
+#include <memory>
+
+#include "core/controller.h"
+#include "core/folderspreview.h"
+
+class Preferences;
+class SourcePanel;
+class TimelinePanel;
+class DestinationPanel;
+class RenamePanel;
+class BackupPanel;
+class JobCodePanel;
+class QListWidget;
+class QListWidgetItem;
+class QProgressBar;
+class QLabel;
+class QPushButton;
+class QCheckBox;
+class QTimer;
+class QThread;
+class QAction;
+class QCloseEvent;
+
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+public:
+    explicit MainWindow(const AppCore::Options &options, QWidget *parent = nullptr);
+    ~MainWindow() override;
+
+    // Selects a detected device or a folder on this computer (for command-line paths).
+    void selectPath(const QString &path);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+
+private slots:
+    void refreshDevices();
+    void onDeviceToggled(const QString &uri, bool checked);
+    void onThisComputerToggled(bool checked, const QString &path);
+    void onPreferencesChanged();
+    void showPreferences();
+    void selectAll();
+    void selectNone();
+    void updateSelectionSummary();
+    void startDownload();
+    void cancelDownload();
+    void showAbout();
+    void showDidYouKnow();
+    void showErrorLog();
+    void onTimelineFilesSelected(const QStringList &keys);
+    void clearCompletedDownloads();
+    void rescanCheckedDevices();
+    void ejectSelectedDevice();
+    void onDeviceSelected(const QString &uri);
+    void reportProblem();
+    void openHelp();
+    void openDonate();
+    void openTranslate();
+
+private:
+    struct SourceEntry {
+        DeviceInfo info;
+        bool checked = false;
+        bool scanning = false;
+        ScanResult scan;
+        std::shared_ptr<std::atomic_bool> cancel;
+    };
+    struct GridEntry {
+        QString sourceUri;
+        ScannedFile file;
+        QListWidgetItem *item = nullptr;
+        bool downloaded = false;
+    };
+    struct ThumbJob {
+        QString sourceUri;
+        QString sourcePath;
+        QString localPath;
+        FileKind kind;
+        qint64 size;
+        QDateTime mtime;
+    };
+    struct DownloadTask {
+        QString uri;
+        QVector<DeviceFile> files;
+    };
+
+    void setupUi();
+    void setupMenus();
+    void trackThread(QThread *thread);
+    SourceEntry *findSource(const QString &uri);
+    void rebuildSourceIndex();
+    void removeSource(const QString &uri);
+    void startScanForSource(const QString &uri);
+    void onScanFinished(const QString &uri, const ScanResult &result);
+    void addGridEntriesForSource(const QString &uri, const ScanResult &scan);
+    void removeGridEntriesForSource(const QString &uri);
+    void startThumbnailJobs(const QVector<ThumbJob> &jobs);
+    void applyThumbnail(const QString &uri, const QString &sourcePath, const QImage &image);
+    void onDownloadProgress(const QString &uri, const QString &fileName, qint64 done, qint64 total);
+    void onDownloadFinished(const QVector<FileOutcome> &outcomes, const QString &error,
+                            bool cancelled);
+    QVector<DownloadTask> selectedTasks() const;
+    void refreshPanelsFromPrefs();
+    void appendLog(const QString &message);
+    void updateErrorIndicator();
+    void setUiBusy(bool busy);
+    void updateTimeline();
+    void updateFoldersPreview();
+
+    AppCore core_;
+    AppCore::Options options_;
+    bool shuttingDown_ = false;
+    std::shared_ptr<std::atomic_bool> shutdownFlag_;
+
+    QTimer *deviceTimer_ = nullptr;
+    SourcePanel *sourcePanel_ = nullptr;
+    TimelinePanel *timelinePanel_ = nullptr;
+    DestinationPanel *destinationPanel_ = nullptr;
+    RenamePanel *renamePanel_ = nullptr;
+    BackupPanel *backupPanel_ = nullptr;
+    JobCodePanel *jobCodePanel_ = nullptr;
+
+    QListWidget *grid_ = nullptr;
+    QCheckBox *showNewOnly_ = nullptr;
+    QLabel *selectionLabel_ = nullptr;
+    QLabel *progressLabel_ = nullptr;
+    QProgressBar *progressBar_ = nullptr;
+    QPushButton *downloadButton_ = nullptr;
+    QPushButton *cancelButton_ = nullptr;
+    QPushButton *errorButton_ = nullptr;
+    QAction *ejectAction_ = nullptr;
+    QAction *rescanSelectedAction_ = nullptr;
+    QString selectedDeviceUri_;
+    QElapsedTimer downloadTimer_;
+
+    QVector<SourceEntry> sources_;
+    QHash<QString, int> sourceIndex_;
+    QVector<GridEntry> gridEntries_;
+    QHash<QString, int> gridIndexByKey_;
+    QString thisComputerUri_;
+    bool updatingGrid_ = false;
+
+    QVector<QThread *> threads_;
+    bool downloading_ = false;
+    std::shared_ptr<std::atomic_bool> downloadCancel_;
+    qint64 downloadTotalBytes_ = 0;
+    QHash<QString, qint64> progressByFile_;
+    QStringList errorLog_;
+    bool autoDownloadStartupDone_ = false;
+    FoldersPreview foldersPreview_;
+};

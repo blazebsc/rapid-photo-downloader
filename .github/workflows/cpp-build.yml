@@ -1,0 +1,126 @@
+name: C++/Qt6 port build & packages
+
+on:
+  push:
+    paths:
+      - 'cpp/**'
+      - '.github/workflows/cpp-build.yml'
+  pull_request:
+    paths:
+      - 'cpp/**'
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config \
+            qt6-base-dev qt6-multimedia-dev qt6-svg-dev qt6-l10n-tools \
+            libexiv2-dev libmediainfo-dev libheif-dev libraw-dev libgphoto2-dev \
+            libgl1-mesa-dev libqt6sql6 libqt6multimedia6 \
+            libfuse2 fuse libxcb-cursor0 libxkbcommon-x11-0
+      - name: Configure, build and test
+        run: |
+          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build cpp/build
+          ctest --test-dir cpp/build --output-on-failure
+      - name: Build portable tarball
+        run: |
+          cd cpp/build && cpack -G TGZ
+      - name: Build AppImage
+        run: |
+          cd /tmp
+          curl -fsSL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy
+          export PATH="/tmp:$PATH"
+          ./linuxdeploy --appimage-extract >/dev/null 2>&1 || true
+          mkdir -p /tmp/ldbin
+          cat > /tmp/ldbin/linuxdeploy <<'EOF'
+          #!/bin/sh
+          exec /tmp/squashfs-root/AppRun "$@"
+          EOF
+          chmod +x /tmp/ldbin/linuxdeploy
+          export PATH="/tmp/ldbin:$PATH"
+          cd "$GITHUB_WORKSPACE"
+          ./cpp/packaging/linux/build_appimage.sh
+          ./cpp/packaging/linux/build_deb.sh
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapid-photo-downloader-linux-x86_64
+          path: |
+            cpp/dist/Rapid_Photo_Downloader-x86_64.AppImage
+            cpp/dist/*.deb
+            cpp/build/dist/*.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-pkgconf mingw-w64-x86_64-qt6-base
+            mingw-w64-x86_64-qt6-multimedia mingw-w64-x86_64-qt6-svg
+            mingw-w64-x86_64-exiv2 mingw-w64-x86_64-libmediainfo
+            mingw-w64-x86_64-libheif mingw-w64-x86_64-libraw
+      - name: Configure, build and test
+        run: |
+          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build cpp/build
+          ctest --test-dir cpp/build --output-on-failure
+      - name: Stage Windows bundle
+        run: |
+          ./cpp/packaging/windows/bundle_msys2.sh
+          cd cpp/build && cpack -G ZIP
+      - name: Install Inno Setup
+        shell: powershell
+        run: choco install innosetup --no-progress -y
+      - name: Build Windows installer
+        shell: powershell
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
+            "/DStagedDir=$PWD\cpp\dist\win\Rapid Photo Downloader" `
+            "cpp\packaging\windows\rpd.iss"
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapid-photo-downloader-windows-x86_64
+          path: |
+            cpp/dist/win/*.zip
+            cpp/dist/win/*.exe
+            cpp/build/dist/*.zip
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt6 and dependencies
+        run: |
+          brew install qt ninja pkg-config exiv2 libmediainfo libheif libraw
+          brew link --force qt || true
+      - name: Configure, build and test
+        run: |
+          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+          cmake --build cpp/build
+          ctest --test-dir cpp/build --output-on-failure
+      - name: Build DMG
+        run: |
+          export MACDEPLOYQT="$(brew --prefix qt)/bin/macdeployqt"
+          ./cpp/packaging/macos/build_dmg.sh
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapid-photo-downloader-macos
+          path: cpp/dist/*.dmg
