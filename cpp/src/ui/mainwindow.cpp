@@ -1,6 +1,7 @@
 #include "ui/mainwindow.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -50,6 +51,7 @@
 #include "core/preferences.h"
 #include "ui/panels.h"
 #include "ui/preferencesdialog.h"
+#include "ui/theme.h"
 #include "ui/timelinepanel.h"
 
 namespace {
@@ -71,10 +73,24 @@ QString formatSize(qint64 bytes)
     return QStringLiteral("%1 GB").arg(mb / 1024.0, 0, 'f', 2);
 }
 
-bool isVideoKind(const QString &uri)
+bool isDarkUi(const QWidget *widget)
 {
-    Q_UNUSED(uri);
-    return false;
+    return widget->palette().color(QPalette::Window).lightness() < 128;
+}
+
+QColor successColor(const QWidget *widget)
+{
+    return isDarkUi(widget) ? QColor(63, 185, 80) : QColor(22, 163, 74);
+}
+
+QColor dangerColor(const QWidget *widget)
+{
+    return isDarkUi(widget) ? QColor(248, 113, 113) : QColor(220, 38, 38);
+}
+
+QColor mutedColor(const QWidget *widget)
+{
+    return widget->palette().color(QPalette::Disabled, QPalette::Text);
 }
 } // namespace
 
@@ -85,10 +101,11 @@ MainWindow::MainWindow(const AppCore::Options &options, QWidget *parent)
     , shutdownFlag_(std::make_shared<std::atomic_bool>(false))
 {
     setWindowTitle(tr("Rapid Photo Downloader"));
-    resize(1400, 900);
+    resize(1440, 900);
 
     setupUi();
     setupMenus();
+    applyThemeFromPrefs();
 
     QSettings settings(QStringLiteral("Rapid Photo Downloader"),
                        QStringLiteral("Rapid Photo Downloader"));
@@ -130,7 +147,7 @@ void MainWindow::setupUi()
 {
     auto *central = new QWidget;
     auto *outer = new QHBoxLayout(central);
-    outer->setContentsMargins(4, 4, 4, 4);
+    outer->setContentsMargins(8, 8, 8, 8);
 
     auto *splitter = new QSplitter(Qt::Horizontal);
     outer->addWidget(splitter);
@@ -138,7 +155,7 @@ void MainWindow::setupUi()
     // Left: sources + timeline
     auto *leftSplitter = new QSplitter(Qt::Vertical);
     sourcePanel_ = new SourcePanel;
-    sourcePanel_->setMinimumWidth(270);
+    sourcePanel_->setMinimumWidth(290);
     timelinePanel_ = new TimelinePanel(core_.prefs());
     leftSplitter->addWidget(sourcePanel_);
     leftSplitter->addWidget(timelinePanel_);
@@ -156,10 +173,12 @@ void MainWindow::setupUi()
     // Center: thumbnails and controls
     auto *center = new QWidget;
     auto *centerLayout = new QVBoxLayout(center);
-    centerLayout->setContentsMargins(4, 4, 4, 4);
+    centerLayout->setContentsMargins(8, 4, 8, 4);
+    centerLayout->setSpacing(8);
 
     auto *topRow = new QHBoxLayout;
     selectionLabel_ = new QLabel;
+    selectionLabel_->setObjectName(QStringLiteral("selectionLabel"));
     showNewOnly_ = new QCheckBox(tr("Show new files only"));
     auto *selectAllButton = new QPushButton(tr("Select All"));
     auto *selectNoneButton = new QPushButton(tr("Select None"));
@@ -172,7 +191,8 @@ void MainWindow::setupUi()
     grid_ = new QListWidget;
     grid_->setViewMode(QListView::IconMode);
     grid_->setIconSize(QSize(160, 120));
-    grid_->setGridSize(QSize(190, 178));
+    grid_->setGridSize(QSize(204, 194));
+    grid_->setSpacing(8);
     grid_->setResizeMode(QListView::Adjust);
     grid_->setMovement(QListView::Static);
     grid_->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -181,15 +201,20 @@ void MainWindow::setupUi()
     centerLayout->addWidget(grid_, 1);
 
     auto *bottomRow = new QHBoxLayout;
+    bottomRow->setSpacing(8);
     downloadButton_ = new QPushButton(tr("Download"));
-    downloadButton_->setMinimumHeight(32);
+    downloadButton_->setObjectName(QStringLiteral("primaryButton"));
+    downloadButton_->setMinimumHeight(34);
     cancelButton_ = new QPushButton(tr("Cancel"));
+    cancelButton_->setObjectName(QStringLiteral("dangerButton"));
     cancelButton_->setEnabled(false);
+    cancelButton_->setMinimumHeight(34);
     progressBar_ = new QProgressBar;
     progressBar_->setRange(0, 100);
     progressBar_->setValue(0);
     progressLabel_ = new QLabel;
-    progressLabel_->setMinimumWidth(180);
+    progressLabel_->setObjectName(QStringLiteral("progressLabel"));
+    progressLabel_->setMinimumWidth(200);
     bottomRow->addWidget(downloadButton_);
     bottomRow->addWidget(cancelButton_);
     bottomRow->addWidget(progressBar_, 1);
@@ -204,7 +229,8 @@ void MainWindow::setupUi()
     rightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto *rightWidget = new QWidget;
     auto *rightLayout = new QVBoxLayout(rightWidget);
-    rightLayout->setContentsMargins(4, 4, 4, 4);
+    rightLayout->setContentsMargins(6, 4, 6, 4);
+    rightLayout->setSpacing(10);
     destinationPanel_ = new DestinationPanel(core_.prefs(), rightWidget);
     renamePanel_ = new RenamePanel(core_.prefs(), rightWidget);
     backupPanel_ = new BackupPanel(core_.prefs(), rightWidget);
@@ -220,9 +246,12 @@ void MainWindow::setupUi()
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
     splitter->setStretchFactor(2, 0);
+    splitter->setHandleWidth(5);
+    splitter->setSizes({300, 690, 430});
     setCentralWidget(central);
     statusBar()->showMessage(tr("Ready"));
     errorButton_ = new QPushButton(tr("Errors: 0"));
+    errorButton_->setObjectName(QStringLiteral("errorButton"));
     errorButton_->setFlat(true);
     errorButton_->setToolTip(tr("Open the error log"));
     connect(errorButton_, &QPushButton::clicked, this, &MainWindow::showErrorLog);
@@ -293,6 +322,28 @@ void MainWindow::setupMenus()
             onDeviceToggled(selectedDeviceUri_, true);
     });
     rescanSelectedAction_->setEnabled(false);
+
+    QMenu *viewMenu = menuBar()->addMenu(tr("&View"));
+    QMenu *themeMenu = viewMenu->addMenu(tr("&Theme"));
+    auto *themeGroup = new QActionGroup(this);
+    themeGroup->setExclusive(true);
+    const QList<QPair<QString, QString>> themeOptions = {
+        {QStringLiteral("system"), tr("System")},
+        {QStringLiteral("light"), tr("Light")},
+        {QStringLiteral("dark"), tr("Dark")},
+    };
+    for (const auto &option : themeOptions) {
+        QAction *action = themeMenu->addAction(option.second);
+        action->setCheckable(true);
+        action->setData(option.first);
+        themeGroup->addAction(action);
+        themeActions_.insert(option.first, action);
+        connect(action, &QAction::triggered, this, [this, mode = option.first]() {
+            core_.prefs().setValue(QStringLiteral("theme"), mode);
+            core_.prefs().sync();
+            applyThemeFromPrefs();
+        });
+    }
 
     QMenu *helpMenu = menuBar()->addMenu(tr("&Help"));
     helpMenu->addAction(tr("&Get Help Online..."), QKeySequence(Qt::Key_F1), this,
@@ -579,7 +630,7 @@ void MainWindow::addGridEntriesForSource(const QString &uri, const ScanResult &s
             tip << tr("Previously downloaded: %1").arg(sf.previousDownloadName);
         entry.item->setToolTip(tip.join(QLatin1Char('\n')));
         if (sf.previouslyDownloaded)
-            entry.item->setForeground(Qt::gray);
+            entry.item->setForeground(mutedColor(this));
         entry.item->setHidden(newOnly && sf.previouslyDownloaded);
 
         const int index = gridEntries_.size();
@@ -945,7 +996,7 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
                 GridEntry &entry = gridEntries_[it.value()];
                 entry.downloaded = true;
                 entry.item->setCheckState(Qt::Unchecked);
-                entry.item->setForeground(QColor(20, 120, 20));
+                entry.item->setForeground(successColor(this));
                 entry.item->setText(QStringLiteral("✓ ") + entry.file.file.name);
                 entry.item->setToolTip(entry.item->toolTip()
                                        + QLatin1Char('\n') + tr("Downloaded to %1").arg(r.finalPath));
@@ -958,7 +1009,7 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
             if (it != gridIndexByKey_.constEnd() && it.value() >= 0
                 && it.value() < gridEntries_.size()) {
                 GridEntry &entry = gridEntries_[it.value()];
-                entry.item->setForeground(QColor(170, 30, 30));
+                entry.item->setForeground(dangerColor(this));
                 entry.item->setToolTip(entry.item->toolTip()
                                        + QLatin1Char('\n') + tr("Failed: %1").arg(r.error));
             }
@@ -1007,6 +1058,7 @@ void MainWindow::cancelDownload()
 
 void MainWindow::onPreferencesChanged()
 {
+    applyThemeFromPrefs();
     refreshPanelsFromPrefs();
     refreshDevices();
 }
@@ -1048,8 +1100,27 @@ void MainWindow::updateErrorIndicator()
         return;
     const int count = errorLog_.size();
     errorButton_->setText(count > 0 ? tr("Errors: %1").arg(count) : tr("Errors: 0"));
-    errorButton_->setStyleSheet(count > 0 ? QStringLiteral("color: #b00020; font-weight: bold;")
-                                          : QString());
+    errorButton_->setProperty("alert", count > 0);
+    errorButton_->style()->unpolish(errorButton_);
+    errorButton_->style()->polish(errorButton_);
+}
+
+void MainWindow::applyThemeFromPrefs()
+{
+    const QString mode = core_.prefs().value(QStringLiteral("theme")).toString();
+    if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance()))
+        applyTheme(*app, mode);
+    for (auto it = themeActions_.begin(); it != themeActions_.end(); ++it)
+        it.value()->setChecked(it.key() == mode);
+    for (GridEntry &entry : gridEntries_) {
+        if (!entry.item)
+            continue;
+        if (entry.downloaded)
+            entry.item->setForeground(successColor(this));
+        else if (entry.file.previouslyDownloaded)
+            entry.item->setForeground(mutedColor(this));
+    }
+    updateErrorIndicator();
 }
 
 void MainWindow::onDeviceSelected(const QString &uri)

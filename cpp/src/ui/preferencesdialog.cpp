@@ -85,6 +85,11 @@ PreferencesDialog::PreferencesDialog(Preferences &prefs, QWidget *parent)
                  boolFields_);
         addCheck(form, tr("Never prompt for survey"), QStringLiteral("never_prompt_for_survey"),
                  boolFields_);
+        theme_ = new QComboBox;
+        theme_->addItem(tr("System default"), QStringLiteral("system"));
+        theme_->addItem(tr("Light"), QStringLiteral("light"));
+        theme_->addItem(tr("Dark"), QStringLiteral("dark"));
+        form->addRow(tr("Theme:"), theme_);
         language_ = new QComboBox;
         language_->addItem(tr("System default"), QString());
         QStringList langs;
@@ -264,6 +269,10 @@ void PreferencesDialog::reload()
     conflictResolution_->setCurrentIndex(crIndex >= 0 ? crIndex : 0);
     const int tzIndex = timeZoneResolution_->findData(prefs_.timeZoneOffsetResolution());
     timeZoneResolution_->setCurrentIndex(tzIndex >= 0 ? tzIndex : 0);
+    if (theme_) {
+        const int themeIndex = theme_->findData(prefs_.value(QStringLiteral("theme")).toString());
+        theme_->setCurrentIndex(themeIndex >= 0 ? themeIndex : 0);
+    }
     if (language_) {
         const int langIndex = language_->findData(prefs_.value(QStringLiteral("language")).toString());
         language_->setCurrentIndex(langIndex >= 0 ? langIndex : 0);
@@ -281,6 +290,8 @@ void PreferencesDialog::acceptChanges()
     prefs_.setValue(QStringLiteral("conflict_resolution"), conflictResolution_->currentData().toInt());
     prefs_.setValue(QStringLiteral("time_zone_offset_resolution"),
                     timeZoneResolution_->currentData().toInt());
+    if (theme_)
+        prefs_.setValue(QStringLiteral("theme"), theme_->currentData().toString());
     if (language_)
         prefs_.setValue(QStringLiteral("language"), language_->currentData().toString());
     prefs_.sync();

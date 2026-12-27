@@ -34,4 +34,5 @@ private:
     QComboBox *conflictResolution_ = nullptr;
     QComboBox *timeZoneResolution_ = nullptr;
     QComboBox *language_ = nullptr;
+    QComboBox *theme_ = nullptr;
 };

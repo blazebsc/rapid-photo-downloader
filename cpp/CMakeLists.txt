@@ -121,6 +121,7 @@ add_library(rpdgui STATIC
     src/ui/nameeditor.cpp
     src/ui/preferencesdialog.cpp
     src/ui/timelinepanel.cpp
+    src/ui/theme.cpp
     src/ui/mainwindow.cpp
 )
 target_include_directories(rpdgui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

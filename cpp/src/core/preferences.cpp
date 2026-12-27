@@ -105,6 +105,7 @@ const QHash<QString, PrefDefinition> &definitions()
         add("Display", "mark_raw_jpeg", 3);
         add("Display", "auto_scroll", true);
         add("Display", "language", QString());
+        add("Display", "theme", QStringLiteral("system"));
         add("Display", "show_system_folders", false);
         add("Display", "survey_countdown", 10);
         add("Display", "survey_taken", 0);

@@ -24,7 +24,7 @@ TimelinePanel::TimelinePanel(Preferences &prefs, QWidget *parent)
     , prefs_(prefs)
 {
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(6, 6, 6, 6);
+    layout->setContentsMargins(8, 6, 8, 8);
 
     auto *row = new QHBoxLayout;
     row->addWidget(new QLabel(tr("<b>Timeline</b>")));
@@ -49,8 +49,9 @@ TimelinePanel::TimelinePanel(Preferences &prefs, QWidget *parent)
     tree_->setHeaderLabels({tr("Date"), tr("Time span"), tr("Files")});
     tree_->setRootIsDecorated(true);
     tree_->setAlternatingRowColors(true);
-    tree_->setColumnWidth(0, 100);
-    tree_->setColumnWidth(1, 150);
+    tree_->header()->setStretchLastSection(true);
+    tree_->setColumnWidth(0, 86);
+    tree_->setColumnWidth(1, 108);
     layout->addWidget(tree_, 1);
 
     connect(slider_, &QSlider::valueChanged, this, [this](int) {
@@ -93,7 +94,7 @@ void TimelinePanel::rebuild()
     for (const ProximityGroup &group : groups) {
         auto *groupItem = new QTreeWidgetItem(tree_);
         groupItem->setText(0, group.monthLabel);
-        groupItem->setFirstColumnSpanned(false);
+        groupItem->setFirstColumnSpanned(true);
         QFont bold = groupItem->font(0);
         bold.setBold(true);
         groupItem->setFont(0, bold);

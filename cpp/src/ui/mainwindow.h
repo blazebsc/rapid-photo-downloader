@@ -113,6 +113,7 @@ private:
     void appendLog(const QString &message);
     void updateErrorIndicator();
     void setUiBusy(bool busy);
+    void applyThemeFromPrefs();
     void updateTimeline();
     void updateFoldersPreview();
 
@@ -157,4 +158,5 @@ private:
     QStringList errorLog_;
     bool autoDownloadStartupDone_ = false;
     FoldersPreview foldersPreview_;
+    QHash<QString, QAction *> themeActions_;
 };

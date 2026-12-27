@@ -110,7 +110,8 @@ SourcePanel::SourcePanel(QWidget *parent)
     : QWidget(parent)
 {
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(6, 6, 6, 6);
+    layout->setContentsMargins(8, 6, 8, 6);
+    layout->setSpacing(8);
 
     auto *heading = new QLabel(tr("<b>Devices</b>"));
     layout->addWidget(heading);

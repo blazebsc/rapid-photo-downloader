@@ -25,6 +25,7 @@
 #include "core/namegenerator.h"
 #include "core/preferences.h"
 #include "ui/mainwindow.h"
+#include "ui/theme.h"
 
 #if defined(Q_OS_UNIX)
 #include <csignal>
@@ -246,8 +247,10 @@ int main(int argc, char *argv[])
                       QStringLiteral("Include gphoto2 debugging information in logs.")});
     parser.addOption({QStringLiteral("camera-info"),
                       QStringLiteral("Print information about attached cameras and exit.")});
+    parser.addOption({QStringLiteral("theme"),
+                      QStringLiteral("Color theme: system, light or dark."), QStringLiteral("mode")});
     parser.addOption({QStringLiteral("force-system-theme"),
-                      QStringLiteral("Use system Qt theme instead of Fusion.")});
+                      QStringLiteral("Use system Qt theme instead of the built-in theme.")});
     parser.addOption({QStringLiteral("verbose"), QStringLiteral("Verbose output.")});
     parser.addOption({QStringLiteral("debug"), QStringLiteral("Debug output.")});
     parser.addPositionalArgument(QStringLiteral("path"),
@@ -394,6 +397,11 @@ int main(int argc, char *argv[])
     if (parser.isSet(QStringLiteral("thumbnail-cache")))
         prefs.setValue(QStringLiteral("use_thumbnail_cache"),
                        isOn(parser.value(QStringLiteral("thumbnail-cache"))));
+    if (parser.isSet(QStringLiteral("theme"))) {
+        const QString themeMode = parser.value(QStringLiteral("theme")).toLower();
+        if (themeModes().contains(themeMode))
+            prefs.setValue(QStringLiteral("theme"), themeMode);
+    }
     if (parser.isSet(QStringLiteral("ignore-other-photo-file-types"))) {
         QStringList exts = prefs.value(QStringLiteral("ignore_unhandled_file_exts")).toStringList();
         for (const QString &e : {QStringLiteral("TIF"), QStringLiteral("TIFF"), QStringLiteral("MPO")}) {
@@ -443,7 +451,7 @@ int main(int argc, char *argv[])
 #endif
 
     if (!parser.isSet(QStringLiteral("force-system-theme")))
-        QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+        applyTheme(app, prefs.value(QStringLiteral("theme")).toString());
 
     AppCore::Options options;
     MainWindow window(options);
