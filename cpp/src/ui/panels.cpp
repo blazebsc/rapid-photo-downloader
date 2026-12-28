@@ -879,6 +879,27 @@ private:
                     .isEmpty();
     }
 
+    void addRealChildren(QTreeWidgetItem *parent, const QString &dirPath)
+    {
+        if (dirPath.isEmpty() || !QFileInfo(dirPath).isDir())
+            return;
+        QSet<QString> existing;
+        for (int i = 0; i < parent->childCount(); ++i)
+            existing.insert(parent->child(i)->text(0));
+        const QFileInfoList entries = QDir(dirPath).entryInfoList(
+            QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase);
+        for (const QFileInfo &fi : entries) {
+            if (existing.contains(fi.fileName()))
+                continue;
+            auto *child = new QTreeWidgetItem(parent);
+            child->setText(0, fi.fileName());
+            child->setData(0, Qt::UserRole, fi.absoluteFilePath());
+            child->setIcon(0, treeFolderIcon(false));
+            if (hasSubdirs(fi.absoluteFilePath()))
+                addDummy(child);
+        }
+    }
+
     QTreeWidgetItem *ensurePreviewNode(QTreeWidgetItem *parent, const QString &segment,
                                        const QString &fullPath, bool isRoot)
     {
@@ -980,6 +1001,22 @@ private:
                     addDummy(child);
             }
         }
+
+        // Merge real subdirectories into preview nodes (preview folders overlay
+        // existing folders instead of replacing them) and sort children alphabetically.
+        std::function<void(QTreeWidgetItem *)> mergePreviewChildren =
+            [&](QTreeWidgetItem *item) {
+                for (int i = 0; i < item->childCount(); ++i) {
+                    QTreeWidgetItem *child = item->child(i);
+                    if (!child->data(0, kPreviewRole).toBool())
+                        continue;
+                    addRealChildren(child, child->data(0, Qt::UserRole).toString());
+                    mergePreviewChildren(child);
+                    child->sortChildren(0, Qt::AscendingOrder);
+                }
+            };
+        mergePreviewChildren(root);
+        root->sortChildren(0, Qt::AscendingOrder);
 
         std::function<void(QTreeWidgetItem *)> expandPreview = [&](QTreeWidgetItem *item) {
             for (int i = 0; i < item->childCount(); ++i) {
