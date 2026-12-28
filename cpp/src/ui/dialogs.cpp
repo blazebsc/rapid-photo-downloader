@@ -35,6 +35,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextEdit>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -823,9 +824,12 @@ void checkForNewVersion(QWidget *parent, const Preferences &prefs, bool silent)
                          QByteArray("RapidPhotoDownloader/")
                              + QCoreApplication::applicationVersion().toUtf8());
     request.setRawHeader("Accept", "application/vnd.github+json");
-    request.setTransferTimeout(15000);
 
     QNetworkReply *reply = nam->get(request);
+    QTimer::singleShot(15000, reply, [reply]() {
+        if (reply->isRunning())
+            reply->abort();
+    });
     const Preferences *prefsPtr = &prefs;
     QObject::connect(reply, &QNetworkReply::finished, reply, [reply, nam, parent, prefsPtr, silent]() {
         const int status =

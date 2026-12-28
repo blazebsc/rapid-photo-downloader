@@ -139,11 +139,13 @@ bool isDarkTheme(const QString &mode)
         return true;
     if (mode == QLatin1String("light"))
         return false;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     const Qt::ColorScheme scheme = QGuiApplication::styleHints()->colorScheme();
     if (scheme == Qt::ColorScheme::Dark)
         return true;
     if (scheme == Qt::ColorScheme::Light)
         return false;
+#endif
     if (auto *app = qobject_cast<QApplication *>(QCoreApplication::instance())) {
         const QPalette base = systemBasePalette(*app);
         return base.color(QPalette::WindowText).value() > base.color(QPalette::Window).value();
