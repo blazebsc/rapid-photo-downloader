@@ -28,7 +28,7 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 ArchitecturesAllowed=x64compatible
-SetupIconFile=..\..\..\data\icons\256x256\apps\rapid-photo-downloader.png
+SetupIconFile=..\..\assets\rapid-photo-downloader.ico
 UninstallDisplayIcon={app}\rapid-photo-downloader.exe
 
 [Languages]
