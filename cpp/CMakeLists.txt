@@ -55,6 +55,25 @@ else()
 endif()
 
 find_package(PkgConfig QUIET)
+# Some distro .pc files reference include paths from build-time dependencies that
+# are not installed (e.g. Ubuntu's libmediainfo lists /usr/include/sysprof-6).
+# Strip non-existent include directories from imported pkg-config targets.
+function(rpd_strip_missing_pkg_includes target_name)
+    if(NOT TARGET "${target_name}")
+        return()
+    endif()
+    get_target_property(_incs "${target_name}" INTERFACE_INCLUDE_DIRECTORIES)
+    if(NOT _incs)
+        return()
+    endif()
+    set(_kept)
+    foreach(_dir IN LISTS _incs)
+        if(EXISTS "${_dir}")
+            list(APPEND _kept "${_dir}")
+        endif()
+    endforeach()
+    set_target_properties("${target_name}" PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${_kept}")
+endfunction()
 if(PkgConfig_FOUND)
     pkg_check_modules(EXIV2 QUIET IMPORTED_TARGET exiv2)
     if(EXIV2_FOUND)
@@ -103,6 +122,10 @@ if(UNIX AND NOT APPLE)
         message(STATUS "libgphoto2 not found: building without the Linux PTP backend")
     endif()
 endif()
+
+foreach(_rpd_pkg_target EXIV2 MEDIAINFO LIBHEIF LIBRAW GPHOTO2)
+    rpd_strip_missing_pkg_includes(PkgConfig::${_rpd_pkg_target})
+endforeach()
 
 # Windows native MTP/iOS backend (COM: WPD).
 if(WIN32)
