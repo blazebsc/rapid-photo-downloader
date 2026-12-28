@@ -128,6 +128,12 @@ private:
     void updateSourceButtonLabel();
     void showRightPage(int index);
     void setStatusMessage(const QString &message, int timeout = 0);
+    void updateStatusAndProgress();
+    void updateProgressIndicator();
+    void onThumbnailProgress(const QString &uri);
+    void onThumbnailsFinished(const QString &uri);
+    QString sourceDisplayName(const QString &uri);
+    bool anyScanning() const;
     QString currentSortKey() const;
 
     AppCore core_;
@@ -186,4 +192,7 @@ private:
     bool autoDownloadStartupDone_ = false;
     FoldersPreview foldersPreview_;
     QHash<QString, QAction *> themeActions_;
+    QString markedSummaryText_;
+    QHash<QString, int> thumbTotalBySource_;
+    QHash<QString, int> thumbDoneBySource_;
 };

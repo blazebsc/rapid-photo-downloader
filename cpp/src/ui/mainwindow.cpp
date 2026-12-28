@@ -134,6 +134,18 @@ QString menuButtonStyle(const QWidget *widget)
         .arg(hover.name());
 }
 
+QString joinDeviceNames(const QStringList &names)
+{
+    if (names.isEmpty())
+        return {};
+    if (names.size() == 1)
+        return names.first();
+    if (names.size() == 2)
+        return QObject::tr("%1 and %2").arg(names.at(0), names.at(1));
+    QStringList head = names.mid(0, names.size() - 1);
+    return QObject::tr("%1 and %2").arg(head.join(QStringLiteral(", ")), names.last());
+}
+
 QString formatFileTypeCounts(int photos, int videos)
 {
     auto part = [](int count, const QString &singular, const QString &plural) -> QString {
@@ -386,14 +398,15 @@ void MainWindow::setupUi()
     renamePanel_ = new RenamePanel(core_.prefs(), rightStack_);
     jobCodePanel_ = new JobCodePanel(core_.prefs(), rightStack_);
     backupPanel_ = new BackupPanel(core_.prefs(), rightStack_);
-    auto makeScrollPage = [this](QWidget *page) -> QScrollArea * {
+    auto makeScrollPage = [this](QWidget *page, bool verticalAlwaysOn = false) -> QScrollArea * {
         page->setAutoFillBackground(true);
         page->setBackgroundRole(QPalette::Window);
         auto *scroll = new QScrollArea(rightStack_);
         scroll->setFrameShape(QFrame::NoFrame);
         scroll->setWidgetResizable(true);
         scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
-        scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scroll->setVerticalScrollBarPolicy(verticalAlwaysOn ? Qt::ScrollBarAlwaysOn
+                                                            : Qt::ScrollBarAsNeeded);
         scroll->horizontalScrollBar()->setFixedHeight(15);
         scroll->setWidget(page);
         return scroll;
@@ -401,7 +414,7 @@ void MainWindow::setupUi()
     rightStack_->addWidget(destinationPanel_);
     rightStack_->addWidget(makeScrollPage(renamePanel_));
     rightStack_->addWidget(makeScrollPage(jobCodePanel_));
-    rightStack_->addWidget(makeScrollPage(backupPanel_));
+    rightStack_->addWidget(makeScrollPage(backupPanel_, true));
     centerSplitter_->addWidget(rightStack_);
 
     centerSplitter_->setStretchFactor(0, 0);
@@ -662,7 +675,7 @@ void MainWindow::removeSource(const QString &uri)
 
 void MainWindow::refreshDevices()
 {
-    if (downloading_ || shuttingDown_)
+    if (downloading_ || shuttingDown_ || anyScanning())
         return;
 
     const QVector<DeviceInfo> found =
@@ -683,12 +696,16 @@ void MainWindow::refreshDevices()
         }
     }
 
-    // Add new devices.
+    // Add new devices and automatically start scanning them, like the original app.
+    QVector<QString> newUris;
     for (const DeviceInfo &info : found) {
         if (!sourceIndex_.contains(info.uri)) {
             SourceEntry entry;
             entry.info = info;
+            entry.checked = true;
             sources_.append(entry);
+            newUris.append(info.uri);
+            sourcePanel_->setDeviceChecked(info.uri, true);
         } else {
             SourceEntry *s = findSource(info.uri);
             if (s)
@@ -697,6 +714,11 @@ void MainWindow::refreshDevices()
     }
     rebuildSourceIndex();
     sourcePanel_->setDevices(found);
+    for (const QString &uri : newUris) {
+        if (SourceEntry *entry = findSource(uri))
+            entry->checked = true;
+        startScanForSource(uri);
+    }
     updateSourceButtonLabel();
     updateSelectionSummary();
 }
@@ -743,6 +765,7 @@ void MainWindow::onDeviceToggled(const QString &uri, bool checked)
         if (source->cancel)
             source->cancel->store(true);
         source->scanning = false;
+        sourcePanel_->setDeviceBusy(uri, false);
         sourcePanel_->setDeviceStatus(uri, QString());
         removeGridEntriesForSource(uri);
         updateSelectionSummary();
@@ -762,6 +785,7 @@ void MainWindow::onThisComputerToggled(bool checked, const QString &path)
             old->checked = false;
         }
         if (!checked || QUrl::fromLocalFile(QDir(path).absolutePath()).toString() != oldUri) {
+            sourcePanel_->setThisComputerBusy(false);
             removeGridEntriesForSource(oldUri);
             const int index = sourceIndex_.value(oldUri, -1);
             if (index >= 0) {
@@ -815,12 +839,18 @@ void MainWindow::startScanForSource(const QString &uri)
     source->cancel = std::make_shared<std::atomic_bool>(false);
     std::shared_ptr<std::atomic_bool> cancelFlag = source->cancel;
     const AppCore::Options opts = options_;
-    if (uri != thisComputerUri_)
-        sourcePanel_->setDeviceStatus(uri, tr("Scanning..."));
+    if (uri == thisComputerUri_)
+        sourcePanel_->setThisComputerBusy(true);
+    else {
+        sourcePanel_->setDeviceStatus(uri, QString());
+        sourcePanel_->setDeviceBusy(uri, true);
+    }
+    updateStatusAndProgress();
 
-    QThread *thread = QThread::create([this, uri, opts, cancelFlag]() {
+    const bool readMetadata = source->info.kind == DeviceKind::Volume;
+    QThread *thread = QThread::create([this, uri, opts, cancelFlag, readMetadata]() {
         AppCore workerCore(opts);
-        ScanResult result = workerCore.scan(uri, true, *cancelFlag);
+        ScanResult result = workerCore.scan(uri, readMetadata, *cancelFlag);
         QMetaObject::invokeMethod(
             this, [this, uri, result]() { onScanFinished(uri, result); }, Qt::QueuedConnection);
     });
@@ -838,16 +868,22 @@ void MainWindow::onScanFinished(const QString &uri, const ScanResult &result)
     }
     source->scanning = false;
     source->scan = result;
+    if (uri == thisComputerUri_)
+        sourcePanel_->setThisComputerBusy(false);
+    else
+        sourcePanel_->setDeviceBusy(uri, false);
 
     if (result.cancelled) {
         if (uri != thisComputerUri_)
             sourcePanel_->setDeviceStatus(uri, QString());
+        updateStatusAndProgress();
         return;
     }
     if (!result.error.isEmpty()) {
         if (uri != thisComputerUri_)
             sourcePanel_->setDeviceStatus(uri, tr("Scan failed"));
         appendLog(tr("Scan failed for %1: %2").arg(source->info.displayName, result.error));
+        updateStatusAndProgress();
         return;
     }
 
@@ -1020,6 +1056,13 @@ void MainWindow::startThumbnailJobs(const QVector<ThumbJob> &jobs)
     const AppCore::Options opts = options_;
     std::shared_ptr<std::atomic_bool> shutdown = shutdownFlag_;
 
+    for (const ThumbJob &job : jobs) {
+        thumbTotalBySource_[job.sourceUri] += 1;
+        if (!thumbDoneBySource_.contains(job.sourceUri))
+            thumbDoneBySource_[job.sourceUri] = 0;
+    }
+    updateStatusAndProgress();
+
     QThread *thread = QThread::create([this, jobs, opts, shutdown]() {
         Thumbnailer thumbnails(true, true, opts.thumbnailCacheDir, opts.fdoBaseDir);
         std::unique_ptr<Preferences> prefs =
@@ -1049,6 +1092,17 @@ void MainWindow::startThumbnailJobs(const QVector<ThumbJob> &jobs)
                     },
                     Qt::QueuedConnection);
             }
+            QMetaObject::invokeMethod(
+                this, [this, uri = job.sourceUri]() { onThumbnailProgress(uri); },
+                Qt::QueuedConnection);
+        }
+        QSet<QString> sourcesInBatch;
+        for (const ThumbJob &job : jobs)
+            sourcesInBatch.insert(job.sourceUri);
+        for (const QString &uri : sourcesInBatch) {
+            QMetaObject::invokeMethod(
+                this, [this, uri]() { onThumbnailsFinished(uri); },
+                Qt::QueuedConnection);
         }
     });
     trackThread(thread);
@@ -1195,26 +1249,161 @@ void MainWindow::setStatusMessage(const QString &message, int timeout)
         bar->showMessage(message, timeout);
 }
 
+QString MainWindow::sourceDisplayName(const QString &uri)
+{
+    if (uri == thisComputerUri_) {
+        const QString path = core_.prefs().value(QStringLiteral("this_computer_path")).toString();
+        const QString name = QFileInfo(path).fileName();
+        return name.isEmpty() ? tr("This Computer") : name;
+    }
+    for (const SourceEntry &source : sources_) {
+        if (source.info.uri == uri && !source.info.displayName.isEmpty())
+            return source.info.displayName;
+    }
+    return tr("device");
+}
+
+bool MainWindow::anyScanning() const
+{
+    for (const SourceEntry &source : sources_) {
+        if (source.checked && source.scanning)
+            return true;
+    }
+    return false;
+}
+
+void MainWindow::updateProgressIndicator()
+{
+    if (!progressBar_)
+        return;
+    if (downloading_) {
+        progressBar_->setRange(0, 100);
+        return;
+    }
+    int total = 0;
+    int done = 0;
+    for (auto it = thumbTotalBySource_.constBegin(); it != thumbTotalBySource_.constEnd(); ++it) {
+        total += it.value();
+        done += thumbDoneBySource_.value(it.key(), 0);
+    }
+    if (total > 0) {
+        if (progressBar_->maximum() != total)
+            progressBar_->setRange(0, total);
+        progressBar_->setValue(qMin(done, total));
+        return;
+    }
+    if (anyScanning()) {
+        progressBar_->setRange(0, 0);
+        return;
+    }
+    progressBar_->setRange(0, 100);
+    progressBar_->setValue(0);
+}
+
+void MainWindow::updateStatusAndProgress()
+{
+    if (downloading_) {
+        updateProgressIndicator();
+        return;
+    }
+    QStringList scanningNames;
+    for (const SourceEntry &source : sources_) {
+        if (source.checked && source.scanning)
+            scanningNames.append(sourceDisplayName(source.info.uri));
+    }
+    QStringList thumbNames;
+    for (auto it = thumbTotalBySource_.constBegin(); it != thumbTotalBySource_.constEnd(); ++it) {
+        if (it.value() > 0)
+            thumbNames.append(sourceDisplayName(it.key()));
+    }
+    if (!thumbNames.isEmpty())
+        setStatusMessage(tr("Generating thumbnails for %1").arg(joinDeviceNames(thumbNames)));
+    else if (!scanningNames.isEmpty())
+        setStatusMessage(tr("Scanning %1").arg(joinDeviceNames(scanningNames)));
+    else
+        setStatusMessage(markedSummaryText_);
+    updateProgressIndicator();
+}
+
+void MainWindow::onThumbnailProgress(const QString &uri)
+{
+    if (!thumbTotalBySource_.contains(uri))
+        return;
+    thumbDoneBySource_[uri] = qMin(thumbDoneBySource_.value(uri, 0) + 1,
+                                   thumbTotalBySource_.value(uri));
+    updateProgressIndicator();
+}
+
+void MainWindow::onThumbnailsFinished(const QString &uri)
+{
+    thumbTotalBySource_.remove(uri);
+    thumbDoneBySource_.remove(uri);
+    updateStatusAndProgress();
+}
+
 void MainWindow::updateSourceButtonLabel()
 {
     if (!sourceButton_)
         return;
-    QString label = tr("Select Source");
+    struct ActiveDevice {
+        QString name;
+        DeviceKind kind;
+    };
+    QVector<ActiveDevice> devices;
+    QString computerName;
     const QString path = core_.prefs().value(QStringLiteral("this_computer_path")).toString();
-    if (!thisComputerUri_.isEmpty() || sourcePanel_->thisComputerChecked()) {
-        if (!path.isEmpty()) {
-            const QFileInfo fi(path);
-            label = fi.fileName().isEmpty() ? path : fi.fileName();
+    const bool computerActive =
+        sourcePanel_->thisComputerChecked() || !thisComputerUri_.isEmpty();
+    if (computerActive) {
+        const QFileInfo fi(path);
+        computerName = fi.fileName().isEmpty() ? path : fi.fileName();
+    }
+    for (const SourceEntry &source : sources_) {
+        if (source.checked && source.info.uri != thisComputerUri_)
+            devices.append({source.info.displayName, source.info.kind});
+    }
+    QString label = tr("Select Source");
+    QString iconRes = QStringLiteral(":/assets/icons/folder.svg");
+    const int total = devices.size() + (computerName.isEmpty() ? 0 : 1);
+    if (total == 0) {
+        iconRes = QStringLiteral(":/assets/icons/computer.svg");
+    } else if (total == 1) {
+        if (!computerName.isEmpty()) {
+            label = computerName;
+            iconRes = QStringLiteral(":/assets/icons/folder.svg");
+        } else {
+            const ActiveDevice &d = devices.first();
+            label = d.name;
+            if (d.kind == DeviceKind::Camera)
+                iconRes = QStringLiteral(":/assets/icons/camera.svg");
+            else if (d.kind == DeviceKind::Phone)
+                iconRes = QStringLiteral(":/assets/icons/smartphone.svg");
+            else
+                iconRes = QStringLiteral(":/assets/icons/drive-removable-media.svg");
         }
     } else {
-        for (const SourceEntry &source : sources_) {
-            if (source.checked && source.info.uri != thisComputerUri_) {
-                label = source.info.displayName;
-                break;
+        if (!computerName.isEmpty()) {
+            if (devices.size() == 1)
+                label = tr("%1 + %2").arg(devices.first().name, computerName);
+            else
+                label = tr("%1 Devices + %2").arg(devices.size()).arg(computerName);
+            iconRes = QStringLiteral(":/assets/icons/computer.svg");
+        } else {
+            bool allCameras = true;
+            for (const ActiveDevice &d : devices) {
+                if (d.kind == DeviceKind::Volume) {
+                    allCameras = false;
+                    break;
+                }
             }
+            label = allCameras ? tr("%1 Cameras").arg(devices.size())
+                               : tr("%1 Devices").arg(devices.size());
+            iconRes = allCameras ? QStringLiteral(":/assets/icons/camera.svg")
+                                 : QStringLiteral(":/assets/icons/computer.svg");
         }
     }
     sourceButton_->setText(QStringLiteral(" ") + label);
+    sourceButton_->setIcon(rpd::icon(iconRes, sourceButton_->iconSize(), this, false));
 }
 
 void MainWindow::updateSelectionSummary()
@@ -1252,9 +1441,12 @@ void MainWindow::updateSelectionSummary()
                          .arg(available);
     if (hidden > 0)
         status += tr(" (%1 hidden)").arg(hidden);
+    if (available == 0)
+        status.clear();
     if (selectionLabel_)
         selectionLabel_->setText(status);
-    setStatusMessage(status);
+    markedSummaryText_ = status;
+    updateStatusAndProgress();
 
     if (sourcePanel_)
         sourcePanel_->setMarkedStats(checkedPhotos, photoBytes, checkedVideos, videoBytes);
@@ -1558,9 +1750,8 @@ void MainWindow::applyThemeStyles()
     if (downloadButton_)
         rpd::polishDownloadButton(downloadButton_);
     if (sourceButton_) {
-        sourceButton_->setIcon(rpd::icon(QStringLiteral(":/assets/icons/folder.svg"),
-                                          sourceButton_->iconSize(), this, false));
         sourceButton_->setStyleSheet(sourceButtonStyle(sourceButton_));
+        updateSourceButtonLabel();
     }
     if (menuButton_) {
         menuButton_->setIcon(QIcon(rpd::iconPixmap(QStringLiteral(":/assets/icons/menu.svg"),

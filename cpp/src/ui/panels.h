@@ -20,6 +20,7 @@ class QComboBox;
 class QLabel;
 class QSpinBox;
 class QTimeEdit;
+class QGroupBox;
 class QListWidget;
 class QTreeWidget;
 class PanelView;
@@ -28,6 +29,7 @@ class ChevronCombo;
 class DeviceDisplayWidget;
 class DestinationFolderWidget;
 class StorageDisplayWidget;
+class BackupStatusWidget;
 class FileSystemTree;
 
 class SourcePanel : public QWidget
@@ -41,7 +43,9 @@ public:
     void setDeviceChecked(const QString &uri, bool checked);
     void setThisComputerPath(const QString &path);
     void setThisComputerChecked(bool checked);
+    void setThisComputerBusy(bool busy);
     void setDevicesAutoDetection(bool on);
+    void setDeviceBusy(const QString &uri, bool busy);
     void setMarkedStats(int photos, qint64 photoBytes, int videos, qint64 videoBytes);
     QString thisComputerPath() const;
     bool thisComputerChecked() const;
@@ -54,6 +58,7 @@ signals:
 
 private:
     void updateThisComputerDisplay();
+    void updateDeviceListHeight();
     void onThisComputerSwitch(bool on);
     void onThisComputerCardToggled(bool checked);
     void onFileTreeFolderChosen(const QString &path);
@@ -159,19 +164,26 @@ signals:
 
 private:
     Preferences &prefs_;
+    BackupStatusWidget *statusRow_ = nullptr;
     QCheckBox *backupFiles_ = nullptr;
     QCheckBox *autoDetect_ = nullptr;
-    QLineEdit *photoLocation_ = nullptr;
-    QLineEdit *videoLocation_ = nullptr;
+    QLabel *folderExplanation_ = nullptr;
+    QLabel *photoFolderNameLabel_ = nullptr;
+    QLabel *videoFolderNameLabel_ = nullptr;
+    QLabel *manualExplanation_ = nullptr;
+    QLabel *photoLocationLabel_ = nullptr;
+    QLabel *videoLocationLabel_ = nullptr;
     QLineEdit *photoIdentifier_ = nullptr;
     QLineEdit *videoIdentifier_ = nullptr;
-    QCheckBox *overwriteDuplicates_ = nullptr;
+    QComboBox *photoLocation_ = nullptr;
+    QComboBox *videoLocation_ = nullptr;
+    QGroupBox *exampleBox_ = nullptr;
+    QLabel *exampleLabel_ = nullptr;
     bool updating_ = false;
     void commit();
-    void browsePhoto();
-    void browseVideo();
-    void updateSpaceText();
-    QLabel *spaceLabel_ = nullptr;
+    void updateEnabledState();
+    void updateExample();
+    void updateStatusRow();
 };
 
 class JobCodePanel : public QWidget

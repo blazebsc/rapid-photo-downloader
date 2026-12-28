@@ -365,6 +365,27 @@ public:
         setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
         setFixedHeight(kHeaderHeight);
         setCursor(Qt::PointingHandCursor);
+        spinTimer_ = new QTimer(this);
+        spinTimer_->setInterval(80);
+        connect(spinTimer_, &QTimer::timeout, this, [this]() {
+            spinAngle_ = (spinAngle_ + 1) % 10;
+            update();
+        });
+    }
+
+    bool isBusy() const { return busy_; }
+
+    void setBusy(bool busy)
+    {
+        if (busy_ == busy)
+            return;
+        busy_ = busy;
+        if (busy_)
+            spinTimer_->start();
+        else
+            spinTimer_->stop();
+        updateHeight();
+        update();
     }
 
     void setName(const QString &name)
@@ -401,19 +422,21 @@ public:
         if (status_ == status)
             return;
         status_ = status;
+        if (!hasStorage_)
+            updateHeight();
         update();
     }
     void setStorage(const StorageStats &stats)
     {
         stats_ = stats;
         hasStorage_ = true;
-        setFixedHeight(kHeaderHeight + kBodyHeight);
+        updateHeight();
         update();
     }
     void clearStorage()
     {
         hasStorage_ = false;
-        setFixedHeight(kHeaderHeight);
+        updateHeight();
         update();
     }
 
@@ -428,7 +451,9 @@ protected:
         const QColor header = rpd::nameHighlight(this);
         p.fillRect(QRect(0, 0, width(), kHeaderHeight), header);
 
-        if (showCheckbox_) {
+        if (busy_) {
+            drawSpinner(&p, QPointF(15.0, 18.0));
+        } else if (showCheckbox_) {
             QStyleOptionButton opt;
             opt.initFrom(this);
             opt.state = QStyle::State_Enabled;
@@ -446,23 +471,21 @@ protected:
         const int textX = iconX + iconSize + 8;
         p.setPen(palette().color(QPalette::WindowText));
         p.setFont(font());
-        const int statusWidth = status_.isEmpty()
-                                    ? 0
-                                    : QFontMetrics(QFont()).horizontalAdvance(status_) + 10;
-        QRect nameRect(textX, 0, width() - textX - statusWidth - 6, kHeaderHeight);
+        QRect nameRect(textX, 0, width() - textX - 6, kHeaderHeight);
         p.drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter,
                    QFontMetrics(font()).elidedText(name_, Qt::ElideMiddle, nameRect.width()));
-        if (!status_.isEmpty()) {
-            QFont small = font();
-            small.setPointSize(qMax(5, small.pointSize() - 2));
-            p.setFont(small);
-            p.drawText(QRect(textX, 0, width() - textX - 6, kHeaderHeight),
-                       Qt::AlignRight | Qt::AlignVCenter, status_);
-        }
-
         if (hasStorage_) {
             const QRect body(0, kHeaderHeight, width(), kBodyHeight);
             paintStorageBody(&p, body, stats_, false, this);
+        } else if (busy_ || !status_.isEmpty()) {
+            const QRect body(0, kHeaderHeight, width(), kProbingHeight);
+            p.fillRect(body, palette().color(QPalette::Base));
+            QFont small = font();
+            small.setPointSize(qMax(5, small.pointSize() - 2));
+            p.setFont(small);
+            p.setPen(palette().color(QPalette::Text));
+            p.drawText(body.adjusted(6, 0, -6, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                       busy_ ? tr("Probing...") : status_);
         }
     }
 
@@ -485,6 +508,45 @@ protected:
 private:
     static constexpr int kHeaderHeight = 36;
     static constexpr int kBodyHeight = 86;
+    static constexpr int kProbingHeight = 29;
+
+    void updateHeight()
+    {
+        int h = kHeaderHeight;
+        if (hasStorage_)
+            h += kBodyHeight;
+        else if (busy_ || !status_.isEmpty())
+            h += kProbingHeight;
+        setFixedHeight(h);
+    }
+
+    void drawSpinner(QPainter *p, const QPointF &center)
+    {
+        const int lines = 10;
+        const qreal innerRadius = 2.5;
+        const qreal lineLength = 4.5;
+        const qreal lineWidth = 2.0;
+        const QColor base = palette().color(QPalette::WindowText);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, true);
+        p->translate(center);
+        for (int i = 0; i < lines; ++i) {
+            p->save();
+            p->rotate(360.0 * i / lines);
+            p->translate(innerRadius + lineLength / 2.0, 0.0);
+            const int distance = (spinAngle_ - i + lines) % lines;
+            const qreal opacity = 1.0 - 0.85 * static_cast<qreal>(distance) / lines;
+            QColor color = base;
+            color.setAlphaF(opacity);
+            p->setPen(Qt::NoPen);
+            p->setBrush(color);
+            p->drawRoundedRect(QRectF(-lineLength / 2.0, -lineWidth / 2.0, lineLength, lineWidth),
+                               0.8, 0.8);
+            p->restore();
+        }
+        p->restore();
+    }
+
     QString name_;
     QString iconResource_;
     QString status_;
@@ -492,6 +554,9 @@ private:
     bool showCheckbox_ = true;
     bool checked_ = false;
     bool hasStorage_ = false;
+    bool busy_ = false;
+    int spinAngle_ = 0;
+    QTimer *spinTimer_ = nullptr;
     StorageStats stats_;
 };
 
@@ -621,6 +686,52 @@ private:
                 addDummy(item);
         }
     }
+};
+
+class BackupStatusWidget : public QWidget
+{
+public:
+    explicit BackupStatusWidget(QWidget *parent = nullptr)
+        : QWidget(parent)
+    {
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        setFixedHeight(46);
+    }
+
+    void setState(bool backupFiles, bool autoDetect)
+    {
+        if (!backupFiles) {
+            text_ = tr("Backups are not configured");
+            iconResource_ = QStringLiteral(":/assets/icons/drive-removable-media.svg");
+        } else if (autoDetect) {
+            text_ = tr("No backup devices detected");
+            iconResource_ = QStringLiteral(":/assets/icons/drive-removable-media.svg");
+        } else {
+            text_ = tr("Valid backup locations not yet specified");
+            iconResource_ = QStringLiteral(":/assets/icons/folder.svg");
+        }
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.fillRect(rect(), palette().color(QPalette::Base));
+        const QRect row(0, 0, width(), 35);
+        p.fillRect(row, rpd::nameHighlight(this));
+        const QPixmap pm = rpd::iconPixmap(iconResource_, QSize(18, 18), this, true);
+        p.drawPixmap(6, (row.height() - 18) / 2, pm);
+        p.setPen(palette().color(QPalette::WindowText));
+        p.setFont(font());
+        p.drawText(QRect(32, 0, width() - 38, row.height()),
+                   Qt::AlignLeft | Qt::AlignVCenter,
+                   QFontMetrics(font()).elidedText(text_, Qt::ElideRight, width() - 38));
+    }
+
+private:
+    QString text_;
+    QString iconResource_;
 };
 
 class DestinationFolderWidget : public QWidget
@@ -1036,22 +1147,37 @@ void SourcePanel::updateThisComputerDisplay()
     thisComputerCard_->setChecked(thisComputerChecked_);
 }
 
+void SourcePanel::updateDeviceListHeight()
+{
+    int totalHeight = 0;
+    for (DeviceDisplayWidget *card : deviceCards_) {
+        if (card)
+            totalHeight += card->height();
+    }
+    deviceList_->setFixedHeight(totalHeight);
+    deviceList_->setVisible(totalHeight > 0);
+}
+
 void SourcePanel::setDevices(const QVector<DeviceInfo> &devices)
 {
-    for (DeviceDisplayWidget *card : deviceCards_) {
-        if (card) {
-            deviceChecked_[card->uri()] = card->isChecked();
-            deviceListLayout_->removeWidget(card);
-            card->deleteLater();
-        }
-    }
-    deviceCards_.clear();
     QSet<QString> present;
-    int totalHeight = 0;
     for (const DeviceInfo &info : devices) {
         present.insert(info.uri);
-        auto *card = new DeviceDisplayWidget(deviceList_);
-        card->setUri(info.uri);
+        DeviceDisplayWidget *card = deviceCards_.value(info.uri);
+        if (!card) {
+            card = new DeviceDisplayWidget(deviceList_);
+            card->setUri(info.uri);
+            card->setShowCheckbox(true);
+            connect(card, &DeviceDisplayWidget::checkToggled, this,
+                    [this, uri = info.uri](bool on) {
+                        deviceChecked_[uri] = on;
+                        emit deviceToggled(uri, on);
+                    });
+            connect(card, &DeviceDisplayWidget::clicked, this,
+                    [this, uri = info.uri]() { emit deviceSelected(uri); });
+            deviceListLayout_->addWidget(card);
+            deviceCards_.insert(info.uri, card);
+        }
         card->setName(info.displayName);
         QString iconRes = QStringLiteral(":/assets/icons/drive-removable-media.svg");
         if (info.kind == DeviceKind::Camera)
@@ -1059,7 +1185,6 @@ void SourcePanel::setDevices(const QVector<DeviceInfo> &devices)
         else if (info.kind == DeviceKind::Phone)
             iconRes = QStringLiteral(":/assets/icons/smartphone.svg");
         card->setIconResource(iconRes);
-        card->setShowCheckbox(true);
         const bool checked = deviceChecked_.value(info.uri, false);
         card->setChecked(checked);
         if (info.capacityBytes > 0) {
@@ -1068,30 +1193,30 @@ void SourcePanel::setDevices(const QVector<DeviceInfo> &devices)
             stats.bytesFree = qMax<qint64>(0, info.freeBytes);
             stats.existingBytes = qMax<qint64>(0, stats.bytesTotal - stats.bytesFree);
             card->setStorage(stats);
+        } else if (!card->isBusy()) {
+            card->clearStorage();
         }
-        totalHeight += card->height();
-        deviceListLayout_->addWidget(card);
-        deviceCards_.insert(info.uri, card);
-        connect(card, &DeviceDisplayWidget::checkToggled, this, [this, uri = info.uri](bool on) {
-            deviceChecked_[uri] = on;
-            emit deviceToggled(uri, on);
-        });
-        connect(card, &DeviceDisplayWidget::clicked, this,
-                [this, uri = info.uri]() { emit deviceSelected(uri); });
     }
-    const auto keys = deviceChecked_.keys();
+    const auto keys = deviceCards_.keys();
     for (const QString &uri : keys) {
-        if (!present.contains(uri))
+        if (!present.contains(uri)) {
+            DeviceDisplayWidget *card = deviceCards_.take(uri);
             deviceChecked_.remove(uri);
+            if (card) {
+                deviceListLayout_->removeWidget(card);
+                card->deleteLater();
+            }
+        }
     }
-    deviceList_->setFixedHeight(totalHeight);
-    deviceList_->setVisible(totalHeight > 0);
+    updateDeviceListHeight();
 }
 
 void SourcePanel::setDeviceStatus(const QString &uri, const QString &status)
 {
-    if (DeviceDisplayWidget *card = deviceCards_.value(uri))
+    if (DeviceDisplayWidget *card = deviceCards_.value(uri)) {
         card->setStatus(status);
+        updateDeviceListHeight();
+    }
 }
 
 void SourcePanel::setDeviceChecked(const QString &uri, bool checked)
@@ -1112,6 +1237,20 @@ void SourcePanel::setDevicesAutoDetection(bool on)
     updating_ = true;
     devicesToggle_->setOn(on);
     updating_ = false;
+}
+
+void SourcePanel::setThisComputerBusy(bool busy)
+{
+    if (thisComputerCard_)
+        thisComputerCard_->setBusy(busy);
+}
+
+void SourcePanel::setDeviceBusy(const QString &uri, bool busy)
+{
+    if (DeviceDisplayWidget *card = deviceCards_.value(uri)) {
+        card->setBusy(busy);
+        updateDeviceListHeight();
+    }
 }
 
 void SourcePanel::setThisComputerChecked(bool checked)
@@ -1520,72 +1659,135 @@ BackupPanel::BackupPanel(Preferences &prefs, QWidget *parent)
     : QWidget(parent)
     , prefs_(prefs)
 {
+    setMinimumWidth(270);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(4);
 
     auto *storagePanel = new PanelView(tr("Projected Backup Storage Use"), this);
-    auto *storageContent = whiteWidget(storagePanel);
-    auto *storageLayout = new QVBoxLayout(storageContent);
-    storageLayout->setContentsMargins(8, 8, 8, 8);
-    spaceLabel_ = new QLabel(storageContent);
-    spaceLabel_->setWordWrap(true);
-    storageLayout->addWidget(spaceLabel_);
-    storagePanel->setContent(storageContent);
+    statusRow_ = new BackupStatusWidget(storagePanel);
+    storagePanel->setContent(statusRow_);
     layout->addWidget(storagePanel);
 
     auto *optionsPanel = new PanelView(tr("Backup Options"), this);
     auto *content = whiteWidget(optionsPanel);
-    auto *options = new QVBoxLayout(content);
-    options->setContentsMargins(6, 6, 6, 6);
-    options->setSpacing(4);
+    auto *backupLayout = new QGridLayout(content);
+    backupLayout->setContentsMargins(9, 9, 9, 9);
+    backupLayout->setHorizontalSpacing(6);
+    backupLayout->setVerticalSpacing(6);
+
+    auto *backupExplanation = new QLabel(
+        tr("You can have your photos and videos backed up to multiple locations as "
+           "they are downloaded, e.g. external hard drives."),
+        content);
+    backupExplanation->setWordWrap(true);
+    backupExplanation->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
 
     backupFiles_ = new QCheckBox(tr("Back up photos and videos when downloading"), content);
     autoDetect_ = new QCheckBox(tr("Automatically detect backup devices"), content);
-    options->addWidget(backupFiles_);
-    options->addWidget(autoDetect_);
 
-    auto *grid = new QGridLayout;
-    grid->setHorizontalSpacing(4);
-    grid->setVerticalSpacing(4);
-    grid->setColumnStretch(1, 1);
+    folderExplanation_ = new QLabel(
+        tr("Specify the folder in which backups are stored on the device.<br><br>"
+           "<i>Note: the presence of a folder with this name is used to determine if "
+           "the device is used for backups. For each device you wish to use for "
+           "backing up to, create a folder in it with one of these folder names. By "
+           "adding both folders, the same device can be used to back up both photos "
+           "and videos.</i>"),
+        content);
+    folderExplanation_->setWordWrap(true);
+    folderExplanation_->setTextFormat(Qt::RichText);
+    folderExplanation_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
+    folderExplanation_->setContentsMargins(0, 0, 1, 0);
 
-    photoLocation_ = new QLineEdit(content);
-    videoLocation_ = new QLineEdit(content);
+    photoFolderNameLabel_ = new QLabel(tr("Photo folder name:"), content);
     photoIdentifier_ = new QLineEdit(content);
+    videoFolderNameLabel_ = new QLabel(tr("Video folder name:"), content);
     videoIdentifier_ = new QLineEdit(content);
-    auto *photoBrowse = new QPushButton(QStringLiteral("..."), content);
-    photoBrowse->setFixedWidth(28);
-    auto *videoBrowse = new QPushButton(QStringLiteral("..."), content);
-    videoBrowse->setFixedWidth(28);
 
-    grid->addWidget(new QLabel(tr("Photo backup location:"), content), 0, 0);
-    grid->addWidget(photoLocation_, 0, 1);
-    grid->addWidget(photoBrowse, 0, 2);
-    grid->addWidget(new QLabel(tr("Video backup location:"), content), 1, 0);
-    grid->addWidget(videoLocation_, 1, 1);
-    grid->addWidget(videoBrowse, 1, 2);
-    grid->addWidget(new QLabel(tr("Photo folder name:"), content), 2, 0);
-    grid->addWidget(photoIdentifier_, 2, 1, 1, 2);
-    grid->addWidget(new QLabel(tr("Video folder name:"), content), 3, 0);
-    grid->addWidget(videoIdentifier_, 3, 1, 1, 2);
-    options->addLayout(grid);
+    exampleBox_ = new QGroupBox(tr("Example:"), content);
+    auto *exampleLayout = new QHBoxLayout(exampleBox_);
+    exampleLabel_ = new QLabel(exampleBox_);
+    exampleLabel_->setTextFormat(Qt::PlainText);
+    exampleLayout->addWidget(exampleLabel_);
 
-    overwriteDuplicates_ = new QCheckBox(tr("Overwrite existing backup files"), content);
-    options->addWidget(overwriteDuplicates_);
-    options->addStretch();
+    manualExplanation_ = new QLabel(
+        tr("If you disable automatic detection, choose the exact backup locations."),
+        content);
+    manualExplanation_->setWordWrap(true);
+    manualExplanation_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
+
+    photoLocationLabel_ = new QLabel(tr("Photo backup location:"), content);
+    photoLocationLabel_->setWordWrap(true);
+    photoLocation_ = new QComboBox(content);
+    photoLocation_->setEditable(true);
+    photoLocation_->addItems({QDir::homePath(), QDir::homePath() + QStringLiteral("/Pictures"),
+                              QDir::homePath() + QStringLiteral("/Videos")});
+
+    videoLocationLabel_ = new QLabel(tr("Video backup location:"), content);
+    videoLocationLabel_->setWordWrap(true);
+    videoLocation_ = new QComboBox(content);
+    videoLocation_->setEditable(true);
+    videoLocation_->addItems({QDir::homePath(), QDir::homePath() + QStringLiteral("/Pictures"),
+                              QDir::homePath() + QStringLiteral("/Videos")});
+
+    backupLayout->addWidget(backupExplanation, 0, 0, 1, 4);
+    backupLayout->addWidget(backupFiles_, 1, 0, 1, 4);
+    backupLayout->addWidget(autoDetect_, 2, 1, 1, 3);
+    backupLayout->addWidget(folderExplanation_, 3, 2, 1, 2);
+    backupLayout->addWidget(photoFolderNameLabel_, 4, 2, 1, 1);
+    backupLayout->addWidget(photoIdentifier_, 4, 3, 1, 1);
+    backupLayout->addWidget(videoFolderNameLabel_, 5, 2, 1, 1);
+    backupLayout->addWidget(videoIdentifier_, 5, 3, 1, 1);
+    backupLayout->addWidget(exampleBox_, 6, 2, 1, 2);
+    backupLayout->addWidget(manualExplanation_, 7, 1, 1, 3, Qt::AlignBottom);
+    backupLayout->addWidget(photoLocationLabel_, 8, 1, 1, 2);
+    backupLayout->addWidget(photoLocation_, 8, 3, 1, 1);
+    backupLayout->addWidget(videoLocationLabel_, 9, 1, 1, 2);
+    backupLayout->addWidget(videoLocation_, 9, 3, 1, 1);
+
+    const int checkboxWidth = backupFiles_->style()->pixelMetric(QStyle::PM_IndicatorWidth);
+    backupLayout->setColumnMinimumWidth(0, checkboxWidth);
+    backupLayout->setColumnMinimumWidth(1, checkboxWidth);
+    backupLayout->setRowMinimumHeight(7, checkboxWidth * 2);
     optionsPanel->setContent(content);
     layout->addWidget(optionsPanel, 1);
 
-    connect(photoBrowse, &QPushButton::clicked, this, &BackupPanel::browsePhoto);
-    connect(videoBrowse, &QPushButton::clicked, this, &BackupPanel::browseVideo);
-    connect(backupFiles_, &QCheckBox::toggled, this, [this](bool) { commit(); });
-    connect(autoDetect_, &QCheckBox::toggled, this, [this](bool) { commit(); });
-    connect(overwriteDuplicates_, &QCheckBox::toggled, this, [this](bool) { commit(); });
-    connect(photoLocation_, &QLineEdit::editingFinished, this, &BackupPanel::commit);
-    connect(videoLocation_, &QLineEdit::editingFinished, this, &BackupPanel::commit);
-    connect(photoIdentifier_, &QLineEdit::editingFinished, this, &BackupPanel::commit);
-    connect(videoIdentifier_, &QLineEdit::editingFinished, this, &BackupPanel::commit);
+    connect(backupFiles_, &QCheckBox::toggled, this, [this](bool) {
+        if (!updating_) {
+            commit();
+            updateEnabledState();
+        }
+    });
+    connect(autoDetect_, &QCheckBox::toggled, this, [this](bool) {
+        if (!updating_) {
+            commit();
+            updateEnabledState();
+        }
+    });
+    connect(photoIdentifier_, &QLineEdit::textChanged, this, [this](const QString &) {
+        if (updating_)
+            return;
+        updateExample();
+        commit();
+    });
+    connect(videoIdentifier_, &QLineEdit::textChanged, this, [this](const QString &) {
+        if (updating_)
+            return;
+        updateExample();
+        commit();
+    });
+    for (QComboBox *combo : {photoLocation_, videoLocation_}) {
+        connect(combo, &QComboBox::currentTextChanged, this, [this](const QString &) {
+            if (!updating_)
+                commit();
+        });
+        if (combo->lineEdit()) {
+            connect(combo->lineEdit(), &QLineEdit::editingFinished, this, [this]() {
+                if (!updating_)
+                    commit();
+            });
+        }
+    }
 
     refreshFromPrefs();
 }
@@ -1595,62 +1797,61 @@ void BackupPanel::refreshFromPrefs()
     updating_ = true;
     backupFiles_->setChecked(prefs_.backupFiles());
     autoDetect_->setChecked(prefs_.backupDeviceAutodetection());
-    photoLocation_->setText(prefs_.backupPhotoLocation());
-    videoLocation_->setText(prefs_.backupVideoLocation());
     photoIdentifier_->setText(prefs_.photoBackupIdentifier());
     videoIdentifier_->setText(prefs_.videoBackupIdentifier());
-    overwriteDuplicates_->setChecked(prefs_.backupDuplicateOverwrite());
+    photoLocation_->setCurrentText(prefs_.backupPhotoLocation());
+    videoLocation_->setCurrentText(prefs_.backupVideoLocation());
     updating_ = false;
-    updateSpaceText();
+    updateExample();
+    updateEnabledState();
+    updateStatusRow();
 }
 
-void BackupPanel::updateSpaceText()
+void BackupPanel::updateExample()
 {
-    if (!spaceLabel_)
+    if (!exampleLabel_)
         return;
-    if (!backupFiles_->isChecked()) {
-        spaceLabel_->setText(tr("Backups are not configured"));
-        return;
-    }
-    if (autoDetect_->isChecked()) {
-        spaceLabel_->setText(tr("No backup devices detected"));
-        return;
-    }
+    const QString base = QStringLiteral("/run/media");
+    const QString photoId = photoIdentifier_->text();
+    const QString videoId = videoIdentifier_->text();
     QStringList lines;
-    const QString photo = photoLocation_->text();
-    const QString video = videoLocation_->text();
-    auto describe = [](const QString &path) -> QString {
-        if (path.isEmpty())
-            return QObject::tr("not set");
-        const QStorageInfo st(path);
-        if (!st.isValid() || !st.isReady())
-            return QObject::tr("invalid location");
-        return QStringLiteral("%1 free of %2").arg(formatSizeUser(st.bytesAvailable(), 1),
-                                                   formatSizeUser(st.bytesTotal(), 0));
-    };
-    lines << tr("Photo backup: %1").arg(describe(photo));
-    lines << tr("Video backup: %1").arg(describe(video));
-    spaceLabel_->setText(lines.join(QLatin1Char('\n')));
+    lines << QDir(base).filePath(QStringLiteral("drive1/") + photoId)
+          << QDir(base).filePath(QStringLiteral("drive2/") + photoId)
+          << QDir(base).filePath(QStringLiteral("drive2/") + videoId);
+    exampleLabel_->setText(lines.join(QLatin1Char('\n')));
 }
 
-void BackupPanel::browsePhoto()
+void BackupPanel::updateStatusRow()
 {
-    const QString dir = QFileDialog::getExistingDirectory(
-        this, tr("Select Photo Backup Location"), photoLocation_->text());
-    if (dir.isEmpty())
-        return;
-    photoLocation_->setText(dir);
-    commit();
+    if (statusRow_) {
+        statusRow_->setState(backupFiles_->isChecked(), autoDetect_->isChecked());
+        statusRow_->setToolTip(prefs_.backupPhotoLocation());
+    }
 }
 
-void BackupPanel::browseVideo()
+void BackupPanel::updateEnabledState()
 {
-    const QString dir = QFileDialog::getExistingDirectory(
-        this, tr("Select Video Backup Location"), videoLocation_->text());
-    if (dir.isEmpty())
-        return;
-    videoLocation_->setText(dir);
-    commit();
+    const bool backup = backupFiles_->isChecked();
+    const bool autoOn = autoDetect_->isChecked();
+    const bool autoEnabled = backup && autoOn;
+    const bool manualEnabled = backup && !autoOn;
+    autoDetect_->setEnabled(backup);
+    for (QWidget *w : {static_cast<QWidget *>(folderExplanation_),
+                       static_cast<QWidget *>(photoFolderNameLabel_),
+                       static_cast<QWidget *>(photoIdentifier_),
+                       static_cast<QWidget *>(videoFolderNameLabel_),
+                       static_cast<QWidget *>(videoIdentifier_),
+                       static_cast<QWidget *>(exampleBox_),
+                       static_cast<QWidget *>(exampleLabel_)}) {
+        w->setEnabled(autoEnabled);
+    }
+    for (QWidget *w : {static_cast<QWidget *>(manualExplanation_),
+                       static_cast<QWidget *>(photoLocationLabel_),
+                       static_cast<QWidget *>(photoLocation_),
+                       static_cast<QWidget *>(videoLocationLabel_),
+                       static_cast<QWidget *>(videoLocation_)}) {
+        w->setEnabled(manualEnabled);
+    }
 }
 
 void BackupPanel::commit()
@@ -1658,15 +1859,14 @@ void BackupPanel::commit()
     if (updating_)
         return;
     prefs_.setValue(QStringLiteral("backup_files"), backupFiles_->isChecked());
-    prefs_.setValue(QStringLiteral("backup_device_autodetection"), autoDetect_->isChecked());
-    prefs_.setValue(QStringLiteral("backup_photo_location"), photoLocation_->text());
-    prefs_.setValue(QStringLiteral("backup_video_location"), videoLocation_->text());
+    prefs_.setValue(QStringLiteral("backup_device_autodetection"),
+                    autoDetect_->isChecked());
     prefs_.setValue(QStringLiteral("photo_backup_identifier"), photoIdentifier_->text());
     prefs_.setValue(QStringLiteral("video_backup_identifier"), videoIdentifier_->text());
-    prefs_.setValue(QStringLiteral("backup_duplicate_overwrite"),
-                    overwriteDuplicates_->isChecked());
+    prefs_.setValue(QStringLiteral("backup_photo_location"), photoLocation_->currentText());
+    prefs_.setValue(QStringLiteral("backup_video_location"), videoLocation_->currentText());
     prefs_.sync();
-    updateSpaceText();
+    updateStatusRow();
     emit preferencesChanged();
 }
 
