@@ -14,7 +14,9 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QRegularExpression>
 #include <QTabWidget>
+#include <QThread>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -314,10 +316,15 @@ PreferencesDialog::PreferencesDialog(Preferences &prefs, QWidget *parent)
                 QString(), stringFields_);
         addLine(form, tr("Video destination folder:"), QStringLiteral("video_download_folder"),
                 QString(), stringFields_);
-        addLine(form, tr("Photo extension case:"), QStringLiteral("photo_extension"),
-                QStringLiteral("lowercase / uppercase / original"), stringFields_);
-        addLine(form, tr("Video extension case:"), QStringLiteral("video_extension"),
-                QStringLiteral("lowercase / uppercase / original"), stringFields_);
+        const QVector<QPair<QString, QVariant>> extensionCases = {
+            {tr("Lowercase"), NamePrefs::Lowercase},
+            {tr("Uppercase"), NamePrefs::Uppercase},
+            {tr("Original Case"), NamePrefs::OriginalCase},
+        };
+        addCombo(form, tr("Photo extension case:"), QStringLiteral("photo_extension"),
+                 extensionCases, comboFields_);
+        addCombo(form, tr("Video extension case:"), QStringLiteral("video_extension"),
+                 extensionCases, comboFields_);
         addLine(form, tr("Day start (HH:MM):"), QStringLiteral("day_start"),
                 QStringLiteral("03:00"), stringFields_);
         addCheck(form, tr("Strip incompatible characters"), QStringLiteral("strip_characters"),
@@ -442,12 +449,42 @@ void PreferencesDialog::acceptChanges()
         prefs_.setValue(key, cb->isChecked());
     for (const auto &[key, spin] : intFields_)
         prefs_.setValue(key, spin->value());
-    for (const auto &[key, edit] : listFields_)
-        prefs_.setValue(key, splitList(edit->text()));
+    for (const auto &[key, edit] : listFields_) {
+        QStringList values = splitList(edit->text());
+        if (key == QLatin1String("ignore_unhandled_file_exts")) {
+            QStringList normalized;
+            for (QString ext : values) {
+                ext = ext.trimmed().toUpper();
+                while (ext.startsWith(QLatin1Char('.')))
+                    ext.remove(0, 1);
+                if (!ext.isEmpty() && !normalized.contains(ext))
+                    normalized.append(ext);
+            }
+            if (normalized.isEmpty())
+                normalized.append(QString());
+            values = normalized;
+        } else if (key == QLatin1String("ignored_paths") && prefs_.value(QStringLiteral("use_re_ignored_paths")).toBool()) {
+            QStringList invalid;
+            for (const QString &pattern : values) {
+                if (!pattern.isEmpty() && !QRegularExpression(pattern).isValid())
+                    invalid.append(pattern);
+            }
+            if (!invalid.isEmpty()) {
+                QMessageBox::warning(this, tr("Invalid Regular Expression"),
+                                     tr("Invalid regular expression(s):\n%1")
+                                         .arg(invalid.join(QLatin1Char('\n'))));
+                return;
+            }
+        }
+        prefs_.setValue(key, values);
+    }
     for (const auto &[key, edit] : stringFields_)
         prefs_.setValue(key, edit->text());
     for (const ComboField &field : comboFields_)
         prefs_.setValue(field.key, field.combo->currentData());
+    const int cores = QThread::idealThreadCount();
+    if (cores > 0 && prefs_.maxCpuCores() > cores)
+        prefs_.setValue(QStringLiteral("max_cpu_cores"), cores);
     prefs_.sync();
     emit preferencesChanged();
     accept();

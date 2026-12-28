@@ -50,6 +50,7 @@ signals:
 
 private:
     void rebuildTable();
+    void updatePendingLabel();
     void applyChanges();
     bool runWithPasswordPrompt(const std::function<bool(const QString &, QString *)> &operation,
                                QString *error);
@@ -60,6 +61,7 @@ private:
     class QRadioButton *autoAll_ = nullptr;
     class QRadioButton *autoManual_ = nullptr;
     class QPushButton *applyButton_ = nullptr;
+    class QLabel *pendingLabel_ = nullptr;
     bool updating_ = false;
 };
 

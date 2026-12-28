@@ -1,5 +1,6 @@
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -78,6 +79,80 @@ FileMetadata sampleMetadata(const QDateTime &dateTime = QDateTime(QDate(2024, 6,
     md.cameraModel = QStringLiteral("Canon EOS 5D Mark II");
     return md;
 }
+
+class RelocatingSource : public DeviceSource
+{
+public:
+    struct Entry {
+        QString folder;
+        QString name;
+        QByteArray data;
+        qint64 mtime = 1700000100;
+    };
+
+    RelocatingSource(QString generation, QVector<Entry> entries)
+        : generation_(std::move(generation))
+        , entries_(std::move(entries))
+    {
+    }
+
+    DeviceInfo info() const override { return DeviceInfo{}; }
+
+    Result<QByteArray> readRangeForTest(const RemoteFile &file)
+    {
+        const QByteArray data = dataForId(file.id);
+        if (data.isNull())
+            return Result<QByteArray>::failure(QStringLiteral("unknown id %1").arg(file.id));
+        return Result<QByteArray>::success(data);
+    }
+
+protected:
+    Result<QVector<RemoteFile>> listFiles(const ScanOptions &,
+                                          const std::atomic_bool &) const override
+    {
+        QVector<RemoteFile> out;
+        for (const Entry &e : entries_) {
+            RemoteFile file;
+            file.id = generation_ + QLatin1Char('/') + e.folder + QLatin1Char('/') + e.name;
+            file.name = e.name;
+            file.subfolder = e.folder;
+            file.size = e.data.size();
+            file.mtime = QDateTime::fromSecsSinceEpoch(e.mtime, QTimeZone::utc());
+            out.push_back(std::move(file));
+        }
+        return Result<QVector<RemoteFile>>::success(std::move(out));
+    }
+
+    Result<qint64> readChunk(const QString &fileId, qint64 offset, char *buffer,
+                             qint64 maxBytes) const override
+    {
+        const QByteArray data = dataForId(fileId);
+        if (data.isNull())
+            return Result<qint64>::failure(QStringLiteral("unknown id %1").arg(fileId));
+        if (offset >= data.size())
+            return Result<qint64>::success(0);
+        const qint64 n = qMin<qint64>(maxBytes, data.size() - offset);
+        std::memcpy(buffer, data.constData() + offset, static_cast<size_t>(n));
+        return Result<qint64>::success(n);
+    }
+
+private:
+    QString generation_;
+    QVector<Entry> entries_;
+
+    QByteArray dataForId(const QString &id) const
+    {
+        const QString prefix = generation_ + QLatin1Char('/');
+        if (!id.startsWith(prefix))
+            return {};
+        const QString rest = id.mid(prefix.size());
+        for (const Entry &e : entries_) {
+            if (rest == e.folder + QLatin1Char('/') + e.name)
+                return e.data;
+        }
+        return {};
+    }
+};
 
 bool testHistory()
 {
@@ -670,6 +745,55 @@ bool testPlatformUtilities()
     return true;
 }
 
+bool testCameraRelocation()
+{
+    const QDateTime mtime = QDateTime::fromSecsSinceEpoch(1700000200, QTimeZone::utc());
+    RelocatingSource first(QStringLiteral("session1"), {
+        {QStringLiteral("DCIM/100CANON"), QStringLiteral("IMG_0001.JPG"), QByteArray("photo-one"), 1700000200},
+        {QStringLiteral("DCIM/100CANON"), QStringLiteral("IMG_0001.XMP"), QByteArray("<xmp/>"), 1700000200},
+        {QStringLiteral("DCIM/100CANON"), QStringLiteral("DUP.JPG"), QByteArray("short"), 1700000200},
+        {QStringLiteral("DCIM/101CANON"), QStringLiteral("DUP.JPG"), QByteArray("longer-photo"), 1700000200},
+    });
+    std::atomic_bool cancel{false};
+    auto scanned = first.scan(ScanOptions{}, cancel);
+    CHECK(scanned.ok());
+    CHECK(scanned.value->size() == 3);
+    CHECK(scanned.value->at(0).xmp.has_value());
+
+    // Reopened session: folder names and backend IDs changed, file order differs.
+    RelocatingSource second(QStringLiteral("session2"), {
+        {QStringLiteral("DCIM/NEW-A"), QStringLiteral("IMG_0001.JPG"), QByteArray("photo-one"), 1700000200},
+        {QStringLiteral("DCIM/NEW-A"), QStringLiteral("IMG_0001.XMP"), QByteArray("<xmp/>"), 1700000200},
+        {QStringLiteral("DCIM/NEW-B"), QStringLiteral("DUP.JPG"), QByteArray("longer-photo"), 1700000200},
+        {QStringLiteral("DCIM/NEW-C"), QStringLiteral("DUP.JPG"), QByteArray("short"), 1700000200},
+    });
+    auto relocated = second.relocateFiles(*scanned.value, ScanOptions{}, cancel);
+    CHECK(relocated.ok());
+    CHECK(relocated.value->size() == 3);
+    Q_UNUSED(mtime);
+
+    const DeviceFile &photo = relocated.value->at(0);
+    CHECK(photo.name == QStringLiteral("IMG_0001.JPG"));
+    CHECK(photo.sourcePath() == QStringLiteral("DCIM/100CANON/IMG_0001.JPG"));
+    CHECK(photo.id == QStringLiteral("session2/DCIM/NEW-A/IMG_0001.JPG"));
+    CHECK(photo.xmp.has_value());
+    CHECK(photo.xmp->id == QStringLiteral("session2/DCIM/NEW-A/IMG_0001.XMP"));
+    CHECK(second.readRangeForTest(photo).ok()
+          && *second.readRangeForTest(photo).value == QByteArray("photo-one"));
+    CHECK(second.readRangeForTest(*photo.xmp).ok()
+          && *second.readRangeForTest(*photo.xmp).value == QByteArray("<xmp/>"));
+
+    // Duplicate basenames in different folders are matched by size (and mtime).
+    const DeviceFile &shortDup = relocated.value->at(1);
+    const DeviceFile &longDup = relocated.value->at(2);
+    Q_UNUSED(shortDup);
+    Q_UNUSED(longDup);
+    CHECK(second.readRangeForTest(relocated.value->at(1)).ok());
+    CHECK(*second.readRangeForTest(relocated.value->at(1)).value == QByteArray("short"));
+    CHECK(*second.readRangeForTest(relocated.value->at(2)).value == QByteArray("longer-photo"));
+    return true;
+}
+
 bool testParallelThumbnails()
 {
     QTemporaryDir tmp;
@@ -726,6 +850,7 @@ int main(int argc, char *argv[])
         {"proximity_and_folders_preview", testProximityAndFoldersPreview},
         {"app_core_end_to_end", testAppCoreEndToEnd},
         {"platform_utilities", testPlatformUtilities},
+        {"camera_relocation", testCameraRelocation},
         {"parallel_thumbnails", testParallelThumbnails},
     };
 

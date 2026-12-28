@@ -1,5 +1,9 @@
 name: C++/Qt6 port build & packages
 
+concurrency:
+  group: cpp-build-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     paths:
@@ -41,12 +45,33 @@ jobs:
             qt6-base-dev qt6-multimedia-dev qt6-svg-dev qt6-l10n-tools \
             libexiv2-dev libmediainfo-dev libheif-dev libraw-dev libgphoto2-dev \
             libgl1-mesa-dev libqt6sql6 libqt6multimedia6 \
-            libfuse2 fuse libxcb-cursor0 libxkbcommon-x11-0
+            libfuse2 fuse libxcb-cursor0 libxkbcommon-x11-0 xvfb xauth
       - name: Configure, build and test
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build
           ctest --test-dir build --output-on-failure
+      - name: GUI smoke test (Xvfb)
+        run: |
+          tmp="$(mktemp -d)"
+          mkdir -p "$tmp/photos" "$tmp/config" "$tmp/data" "$tmp/cache"
+          export XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" XDG_CACHE_HOME="$tmp/cache"
+          export QT_QPA_PLATFORM=xcb
+          xvfb-run -a bash -c '
+            set -euo pipefail
+            ./build/rapid-photo-downloader --force-system-theme \
+              --this-computer on --this-computer-location "$1" >"$1/gui.log" 2>&1 &
+            pid=$!
+            sleep 4
+            if ! kill -0 "$pid" 2>/dev/null; then
+              cat "$1/gui.log"
+              echo "GUI exited early" >&2
+              exit 1
+            fi
+            kill -TERM "$pid"
+            wait "$pid" || true
+          ' _ "$tmp/photos"
+          ./build/rpd-cli --list
       - name: Build portable tarball
         run: |
           cd build && cpack -G TGZ

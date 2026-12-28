@@ -1303,14 +1303,16 @@ void MainWindow::startThumbnailJobs(const QVector<ThumbJob> &jobs)
     };
 
     if (remoteBatch) {
-        QThread *thread = QThread::create([this, jobs, shutdown]() {
+        QThread *thread = QThread::create([this, jobs, opts, shutdown]() {
             const QString cacheDir =
                 QDir(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation))
                     .filePath(QStringLiteral("rapid-photo-downloader/camera-thumbnails"));
             QDir().mkpath(cacheDir);
             auto cachePathFor = [&cacheDir](const ThumbJob &job) {
+                // Use the stable device path rather than backend IDs (iOS pointer handles
+                // and WPD object IDs can change between sessions).
                 const QByteArray key =
-                    (job.remoteFile.id + QLatin1Char('|') + QString::number(job.size)
+                    (job.remoteFile.sourcePath() + QLatin1Char('|') + QString::number(job.size)
                      + QLatin1Char('|') + QString::number(job.mtime.toSecsSinceEpoch()))
                         .toUtf8();
                 return QDir(cacheDir).filePath(
@@ -1321,7 +1323,25 @@ void MainWindow::startThumbnailJobs(const QVector<ThumbJob> &jobs)
             Result<std::unique_ptr<DeviceSource>> opened =
                 openDevice(jobs.first().sourceUri);
             DeviceSource *device = opened.ok() ? opened.value->get() : nullptr;
-            for (const ThumbJob &job : jobs) {
+            QVector<ThumbJob> resolvedJobs = jobs;
+            if (device) {
+                std::unique_ptr<Preferences> prefs =
+                    opts.preferencesIni.isEmpty()
+                        ? std::make_unique<Preferences>()
+                        : std::make_unique<Preferences>(opts.preferencesIni);
+                ScanOptions scanOptions = Scanner::scanOptionsFromPreferences(*prefs);
+                scanOptions.ignoreOtherPhotoTypes = opts.ignoreOtherPhotoTypes;
+                QVector<DeviceFile> remoteFiles;
+                remoteFiles.reserve(resolvedJobs.size());
+                for (const ThumbJob &job : resolvedJobs)
+                    remoteFiles.push_back(job.remoteFile);
+                auto relocated = device->relocateFiles(remoteFiles, scanOptions, *shutdown);
+                if (relocated.ok()) {
+                    for (qsizetype i = 0; i < resolvedJobs.size(); ++i)
+                        resolvedJobs[i].remoteFile = relocated.value->at(i);
+                }
+            }
+            for (const ThumbJob &job : resolvedJobs) {
                 if (shutdown->load())
                     break;
                 QImage image(cachePathFor(job));

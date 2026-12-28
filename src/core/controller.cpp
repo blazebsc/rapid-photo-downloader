@@ -145,6 +145,22 @@ DownloadSummary AppCore::download(const QString &uriOrPath, const QVector<Device
         return summary;
     }
 
+    // Re-enumerate camera/phone devices before downloading: folder paths and object
+    // handles can change after a session is reopened (port of rescan.py).
+    DeviceSource &source = **opened.value;
+    QVector<DeviceFile> downloadFiles = files;
+    if (!source.isFilesystem()) {
+        ScanOptions scanOptions = Scanner::scanOptionsFromPreferences(*prefs_);
+        scanOptions.ignoreOtherPhotoTypes = options_.ignoreOtherPhotoTypes;
+        auto relocated = source.relocateFiles(files, scanOptions, cancelled);
+        if (relocated.ok()) {
+            downloadFiles = std::move(*relocated.value);
+        } else if (relocated.isCancelled || cancelled.load(std::memory_order_relaxed)) {
+            summary.cancelled = true;
+            return summary;
+        }
+    }
+
     // Synchronise Downloads Today / Stored No from preferences at download start.
     DownloadsTodayTracker tracker = prefs_->downloadsTodayTracker();
     const int downloadsTodayBase = tracker.getOrResetDownloadsToday();
@@ -175,7 +191,7 @@ DownloadSummary AppCore::download(const QString &uriOrPath, const QVector<Device
             progress(file.name, done, total);
         };
     }
-    auto results = downloader.downloadFiles(**opened.value, files, cancelled, batchProgress);
+    auto results = downloader.downloadFiles(source, downloadFiles, cancelled, batchProgress);
     summary.cancelled = cancelled.load(std::memory_order_relaxed);
 
     // Persist sequence state.

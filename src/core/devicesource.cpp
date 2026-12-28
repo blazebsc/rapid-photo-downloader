@@ -182,6 +182,92 @@ Result<QByteArray> DeviceSource::readRange(const RemoteFile &file, qint64 offset
     return Result<QByteArray>::success(std::move(out));
 }
 
+Result<QVector<DeviceFile>> DeviceSource::relocateFiles(QVector<DeviceFile> files,
+                                                       const ScanOptions &options,
+                                                       const std::atomic_bool &cancelled) const
+{
+    if (files.isEmpty())
+        return Result<QVector<DeviceFile>>::success(std::move(files));
+
+    auto freshResult = scan(options, cancelled);
+    if (!freshResult.ok())
+        return freshResult;
+
+    QVector<DeviceFile> fresh = std::move(*freshResult.value);
+    QVector<bool> used(fresh.size(), false);
+    QVector<int> matched(files.size(), -1);
+
+    auto timeCompatible = [](const RemoteFile &a, const RemoteFile &b) {
+        if (!a.mtime.isValid() || !b.mtime.isValid())
+            return true;
+        return qAbs(a.mtime.toSecsSinceEpoch() - b.mtime.toSecsSinceEpoch()) <= 2;
+    };
+    auto sizeCompatible = [](const RemoteFile &a, const RemoteFile &b) {
+        return a.size <= 0 || b.size <= 0 || a.size == b.size;
+    };
+
+    // Pass 1: same subfolder/name (folder paths generally stay stable for MTP/PTP).
+    for (qsizetype i = 0; i < files.size(); ++i) {
+        for (qsizetype j = 0; j < fresh.size(); ++j) {
+            if (used[j])
+                continue;
+            if (fresh[j].sourcePath() == files[i].sourcePath()
+                && sizeCompatible(files[i], fresh[j]) && timeCompatible(files[i], fresh[j])) {
+                matched[i] = static_cast<int>(j);
+                used[j] = true;
+                break;
+            }
+        }
+    }
+    // Pass 2: filename match when folder paths changed (libgphoto2/iOS rescan behaviour).
+    for (qsizetype i = 0; i < files.size(); ++i) {
+        if (matched[i] >= 0)
+            continue;
+        int best = -1;
+        int bestScore = 0;
+        bool ambiguous = false;
+        for (qsizetype j = 0; j < fresh.size(); ++j) {
+            if (used[j])
+                continue;
+            if (fresh[j].name.compare(files[i].name, Qt::CaseInsensitive) != 0)
+                continue;
+            if (!sizeCompatible(files[i], fresh[j]) || !timeCompatible(files[i], fresh[j]))
+                continue;
+            int score = 1;
+            if (files[i].size > 0 && fresh[j].size == files[i].size)
+                score += 2;
+            if (files[i].mtime.isValid() && fresh[j].mtime.isValid())
+                score += 2;
+            if (fresh[j].kind == files[i].kind)
+                score += 1;
+            if (score > bestScore) {
+                best = static_cast<int>(j);
+                bestScore = score;
+                ambiguous = false;
+            } else if (score == bestScore) {
+                ambiguous = true;
+            }
+        }
+        if (best >= 0 && (!ambiguous || bestScore >= 4)) {
+            matched[i] = best;
+            used[best] = true;
+        }
+    }
+
+    for (qsizetype i = 0; i < files.size(); ++i) {
+        const int j = matched[i];
+        if (j < 0)
+            continue;
+        const DeviceFile &current = fresh[j];
+        files[i].id = current.id;
+        files[i].xmp = current.xmp;
+        files[i].audio = current.audio;
+        files[i].thumb = current.thumb;
+        files[i].log = current.log;
+    }
+    return Result<QVector<DeviceFile>>::success(std::move(files));
+}
+
 Result<QByteArray> DeviceSource::download(const RemoteFile &file,
                                           const QString &destPath,
                                           const std::atomic_bool &cancelled,

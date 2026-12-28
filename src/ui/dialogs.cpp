@@ -296,6 +296,14 @@ WslDriveDialog::WslDriveDialog(Preferences &prefs, QWidget *parent)
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     layout->addWidget(table_, 1);
 
+    auto *pendingTitle = new QLabel(tr("Pending Operations:"), this);
+    layout->addWidget(pendingTitle);
+    pendingLabel_ = new QLabel(this);
+    pendingLabel_->setWordWrap(true);
+    pendingLabel_->setMinimumHeight(40);
+    pendingLabel_->setTextFormat(Qt::RichText);
+    layout->addWidget(pendingLabel_);
+
     auto *hint = new QLabel(
         tr("Select the drives to mount or unmount, then click Apply Pending Operations. "
            "Automatic mount and unmount preferences are saved automatically."),
@@ -340,12 +348,45 @@ WslDriveDialog::WslDriveDialog(Preferences &prefs, QWidget *parent)
     };
     connect(autoAll_, &QRadioButton::toggled, this, onModeChanged);
     connect(autoManual_, &QRadioButton::toggled, this, onModeChanged);
+    connect(table_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *) {
+        if (!updating_)
+            updatePendingLabel();
+    });
 
     rebuildTable();
 }
 
+void WslDriveDialog::updatePendingLabel()
+{
+    if (!pendingLabel_)
+        return;
+    QStringList operations;
+    const QVector<WslDrive> drives = Wsl::windowsDrives();
+    for (int row = 0; row < table_->rowCount() && row < drives.size(); ++row) {
+        const WslDrive &drive = drives.at(row);
+        const auto *mountedItem = table_->item(row, 2);
+        if (!mountedItem)
+            continue;
+        const bool wantMounted = mountedItem->checkState() == Qt::Checked;
+        const bool isMounted = !drive.mountPoint.isEmpty();
+        if (wantMounted && !isMounted) {
+            operations.append(tr("Mount <b>%1:</b> to %2")
+                                  .arg(drive.driveLetter,
+                                       Wsl::standardMountPoint(Wsl::mountRoot(),
+                                                               drive.driveLetter)));
+        } else if (!wantMounted && isMounted && !drive.systemMounted) {
+            operations.append(tr("Unmount <b>%1:</b>").arg(drive.driveLetter));
+        }
+    }
+    if (operations.isEmpty())
+        pendingLabel_->setText(tr("None"));
+    else
+        pendingLabel_->setText(operations.join(QStringLiteral("<br>")));
+}
+
 void WslDriveDialog::rebuildTable()
 {
+    updating_ = true;
     Wsl::clearDriveCache();
     const QVector<WslDrive> drives = Wsl::windowsDrives();
     const QVector<WslDrivePreference> saved = prefs_.getWslDrives();
@@ -395,6 +436,8 @@ void WslDriveDialog::rebuildTable()
     table_->resizeColumnsToContents();
     table_->setEnabled(!autoAll_->isChecked());
     applyButton_->setEnabled(!drives.isEmpty());
+    updating_ = false;
+    updatePendingLabel();
 }
 
 bool WslDriveDialog::runWithPasswordPrompt(

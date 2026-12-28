@@ -124,6 +124,14 @@ public:
                                      const std::atomic_bool &cancelled,
                                      ScanExtras *extras = nullptr) const;
 
+    // Re-enumerates the device and maps previously scanned files to current backend handles.
+    // Camera protocols may change object IDs or folder paths between sessions (port of
+    // rescan.py). Display/name fields and sourcePath() of the input files are preserved;
+    // fresh IDs and sidecars replace the stale handles.
+    Result<QVector<DeviceFile>> relocateFiles(QVector<DeviceFile> files,
+                                              const ScanOptions &options,
+                                              const std::atomic_bool &cancelled) const;
+
     // Streams chunks from readChunk() into an atomic QSaveFile, verifies byte count,
     // computes optional MD5 (hex digest returned, empty when verifyMd5 is false), and
     // preserves mtime on the destination. Safe on failure/cancel: no partial file remains.

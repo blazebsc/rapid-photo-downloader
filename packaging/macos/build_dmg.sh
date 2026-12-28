@@ -48,8 +48,13 @@ if [ -f "$ICON_SRC" ]; then
     rm -rf "$ICONSET"
 fi
 
-# Ad-hoc sign the bundle (replace with Developer ID + notarization for distribution).
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+# Sign with a Developer ID when configured; otherwise ad-hoc sign for local use.
+SIGN_IDENTITY="${MACOS_SIGN_IDENTITY:-}"
+if [ -n "$SIGN_IDENTITY" ]; then
+    codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
+else
+    codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+fi
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE" "$DIST_DIR"
@@ -59,4 +64,8 @@ ln -s /Applications "$STAGE/Applications"
 DMG="$DIST_DIR/RapidPhotoDownloader-${VERSION:-0.9.38a1.dev1}-macOS.dmg"
 rm -f "$DMG"
 hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+if [ -n "$SIGN_IDENTITY" ] && [ -n "${MACOS_NOTARY_PROFILE:-}" ]; then
+    xcrun notarytool submit "$DMG" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$DMG"
+fi
 echo "Built $DMG"

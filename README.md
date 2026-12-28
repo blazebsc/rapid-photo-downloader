@@ -103,8 +103,16 @@ Windows/macOS packaging scripts live in `packaging/` and are wired into
 - `packaging/windows/bundle_msys2.sh` stages the executable, Qt/MSYS DLLs, plugins and
   translations and creates a portable ZIP; `packaging/windows/rpd.iss` builds the Inno
   Setup installer (`ISCC.exe /DStagedDir=... rpd.iss`).
-- `packaging/macos/build_dmg.sh` runs `macdeployqt`, generates the `.icns`, ad-hoc signs
-  the app and creates the drag-and-drop DMG.
+- `packaging/macos/build_dmg.sh` runs `macdeployqt`, generates the `.icns`, signs
+  the app and creates the drag-and-drop DMG. Set `MACOS_SIGN_IDENTITY` (and
+  optionally `MACOS_NOTARY_PROFILE` for notarytool submission/stapling) to produce a
+  Developer ID signed and notarized DMG; otherwise it is ad-hoc signed.
+- Windows CI also runs the portable ZIP bundle and Inno Setup installer; the executable
+  embeds `assets/rapid-photo-downloader.ico` via `assets/rapid-photo-downloader.rc`.
+  Signing can be wired into the Inno Setup build with its `SignTool` directive or a
+  post-build `signtool` step when a certificate is available.
+
+Linux CI runs `ctest` plus an Xvfb GUI smoke test (launch, stay alive, graceful exit).
 
 ## Platform backend details
 

@@ -6,6 +6,9 @@ set(RPD_VERSION "0.9.38a1.dev1")
 if(APPLE)
     enable_language(OBJCXX)
 endif()
+if(WIN32)
+    enable_language(RC)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -158,6 +161,8 @@ target_link_libraries(rpdgui PUBLIC rpdcore Qt6::Widgets Qt6::Concurrent Qt6::Sv
 add_executable(rapid-photo-downloader src/ui/main.cpp resources.qrc)
 target_link_libraries(rapid-photo-downloader PRIVATE rpdgui)
 if(WIN32)
+    target_sources(rapid-photo-downloader PRIVATE assets/rapid-photo-downloader.rc)
+    target_include_directories(rapid-photo-downloader PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     set_target_properties(rapid-photo-downloader PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
 if(APPLE)
@@ -165,6 +170,7 @@ if(APPLE)
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_BUNDLE_NAME "Rapid Photo Downloader"
         MACOSX_BUNDLE_GUI_IDENTIFIER "net.damonlynch.RapidPhotoDownloader"
+        MACOSX_BUNDLE_ICON_FILE "rapid-photo-downloader.icns"
         MACOSX_BUNDLE_BUNDLE_VERSION "${RPD_VERSION}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${RPD_VERSION}"
         MACOSX_BUNDLE_COPYRIGHT "Copyright 2007-2026 Damon Lynch")
