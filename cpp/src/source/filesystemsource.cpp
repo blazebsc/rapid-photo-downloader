@@ -33,6 +33,9 @@ Result<std::unique_ptr<FilesystemSource>> FilesystemSource::create(const QString
 
 Status FilesystemSource::removeFile(const RemoteFile &file)
 {
+    // Release any cached read handle; Windows cannot delete an open file.
+    openFile_.reset();
+    openId_.clear();
     if (!QFileInfo::exists(file.id))
         return Status::failure(QStringLiteral("Source file does not exist: %1").arg(file.id));
     if (!QFile::remove(file.id))
