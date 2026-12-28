@@ -15,7 +15,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Sql Gui Widgets Multimedia Concurrent)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Sql Gui Widgets Multimedia Concurrent Svg)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
@@ -118,6 +118,7 @@ endif()
 
 add_library(rpdgui STATIC
     src/ui/panels.cpp
+    src/ui/originalwidgets.cpp
     src/ui/nameeditor.cpp
     src/ui/preferencesdialog.cpp
     src/ui/timelinepanel.cpp
@@ -125,9 +126,9 @@ add_library(rpdgui STATIC
     src/ui/mainwindow.cpp
 )
 target_include_directories(rpdgui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(rpdgui PUBLIC rpdcore Qt6::Widgets Qt6::Concurrent)
+target_link_libraries(rpdgui PUBLIC rpdcore Qt6::Widgets Qt6::Concurrent Qt6::Svg)
 
-add_executable(rapid-photo-downloader src/ui/main.cpp)
+add_executable(rapid-photo-downloader src/ui/main.cpp resources.qrc)
 target_link_libraries(rapid-photo-downloader PRIVATE rpdgui)
 if(WIN32)
     set_target_properties(rapid-photo-downloader PROPERTIES WIN32_EXECUTABLE TRUE)

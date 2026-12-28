@@ -18,6 +18,8 @@ class DestinationPanel;
 class RenamePanel;
 class BackupPanel;
 class JobCodePanel;
+class ChevronCombo;
+class RotatedButton;
 class QListWidget;
 class QListWidgetItem;
 class QProgressBar;
@@ -28,6 +30,9 @@ class QTimer;
 class QThread;
 class QAction;
 class QCloseEvent;
+class QStackedWidget;
+class QToolButton;
+class QSplitter;
 
 class MainWindow : public QMainWindow
 {
@@ -114,8 +119,16 @@ private:
     void updateErrorIndicator();
     void setUiBusy(bool busy);
     void applyThemeFromPrefs();
+    void applyThemeStyles();
     void updateTimeline();
     void updateFoldersPreview();
+    void applyGridFilter();
+    void applyGridSort();
+    void selectAllType(FileKind kind, bool select);
+    void updateSourceButtonLabel();
+    void showRightPage(int index);
+    void setStatusMessage(const QString &message, int timeout = 0);
+    QString currentSortKey() const;
 
     AppCore core_;
     AppCore::Options options_;
@@ -130,8 +143,22 @@ private:
     BackupPanel *backupPanel_ = nullptr;
     JobCodePanel *jobCodePanel_ = nullptr;
 
+    QSplitter *centerSplitter_ = nullptr;
+    QStackedWidget *rightStack_ = nullptr;
+    QToolButton *menuButton_ = nullptr;
+    QPushButton *sourceButton_ = nullptr;
+    RotatedButton *timelineButton_ = nullptr;
+    RotatedButton *destinationButton_ = nullptr;
+    RotatedButton *renameButton_ = nullptr;
+    RotatedButton *jobCodeButton_ = nullptr;
+    RotatedButton *backupButton_ = nullptr;
+
     QListWidget *grid_ = nullptr;
-    QCheckBox *showNewOnly_ = nullptr;
+    ChevronCombo *showCombo_ = nullptr;
+    ChevronCombo *sortCombo_ = nullptr;
+    ChevronCombo *sortOrderCombo_ = nullptr;
+    QCheckBox *photosCheck_ = nullptr;
+    QCheckBox *videosCheck_ = nullptr;
     QLabel *selectionLabel_ = nullptr;
     QLabel *progressLabel_ = nullptr;
     QProgressBar *progressBar_ = nullptr;

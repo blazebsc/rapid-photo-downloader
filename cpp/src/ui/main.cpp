@@ -420,6 +420,11 @@ int main(int argc, char *argv[])
                          "an option for device auto detection or a path on \"This Computer\".\n");
             return 1;
         }
+        if (!initialPath.startsWith(QLatin1String("/media/"))
+            && !initialPath.startsWith(QLatin1String("/run/media/"))
+            && !initialPath.startsWith(QLatin1String("/run/user/"))) {
+            prefs.setValue(QStringLiteral("device_autodetection"), false);
+        }
     }
     prefs.sync();
 

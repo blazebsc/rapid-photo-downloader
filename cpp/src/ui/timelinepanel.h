@@ -8,10 +8,11 @@
 class Preferences;
 class QSlider;
 class QLabel;
-class QTreeWidget;
-class QTreeWidgetItem;
+class QScrollBar;
+class QToolButton;
+class TimelineView;
 
-// Port-inspired timeline panel grouping scanned files by time proximity.
+// Timeline panel painted to match raphodo/proximity.py.
 class TimelinePanel : public QWidget
 {
     Q_OBJECT
@@ -19,21 +20,20 @@ public:
     explicit TimelinePanel(Preferences &prefs, QWidget *parent = nullptr);
 
     void setItems(const QVector<ProximityItem> &items);
+    void applyTheme();
 
 signals:
     void filesSelected(const QStringList &keys);
 
-private slots:
-    void rebuild();
-    void onItemClicked(QTreeWidgetItem *item, int column);
-
 private:
-    void updateThresholdLabel();
+    void rebuild();
+    void updateSliderStyle();
 
     Preferences &prefs_;
     QVector<ProximityItem> items_;
-    QSlider *slider_;
-    QLabel *thresholdLabel_;
-    QTreeWidget *tree_;
-    QVector<QStringList> rowKeys_;
+    TimelineView *view_ = nullptr;
+    QScrollBar *hbar_ = nullptr;
+    QSlider *slider_ = nullptr;
+    QLabel *thresholdLabel_ = nullptr;
+    QToolButton *syncButton_ = nullptr;
 };

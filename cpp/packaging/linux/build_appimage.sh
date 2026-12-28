@@ -29,15 +29,17 @@ mkdir -p "$APPDIR"
 DESTDIR="$APPDIR" cmake --install "$BUILD_DIR" --prefix /usr >/dev/null
 
 # Deploy Qt runtime plugins into usr/plugins and point Qt at them via qt.conf.
-mkdir -p "$APPDIR/usr/plugins"/{platforms,sqldrivers,imageformats,multimedia,xcbglintegrations}
+mkdir -p "$APPDIR/usr/plugins"/{platforms,sqldrivers,imageformats,iconengines,multimedia,xcbglintegrations}
 for f in libqxcb.so libqwayland.so libqoffscreen.so libqminimal.so; do
     [ -f "$QT_PLUGINS_SRC/platforms/$f" ] && cp "$QT_PLUGINS_SRC/platforms/$f" "$APPDIR/usr/plugins/platforms/"
 done
 [ -f "$QT_PLUGINS_SRC/sqldrivers/libqsqlite.so" ] && \
     cp "$QT_PLUGINS_SRC/sqldrivers/libqsqlite.so" "$APPDIR/usr/plugins/sqldrivers/"
-for f in libqjpeg.so libqtiff.so libqgif.so libqico.so libqwbmp.so libqwebp.so; do
+for f in libqjpeg.so libqtiff.so libqgif.so libqico.so libqwbmp.so libqwebp.so libqsvg.so; do
     [ -f "$QT_PLUGINS_SRC/imageformats/$f" ] && cp "$QT_PLUGINS_SRC/imageformats/$f" "$APPDIR/usr/plugins/imageformats/"
 done
+[ -f "$QT_PLUGINS_SRC/iconengines/libqsvgicon.so" ] && \
+    cp "$QT_PLUGINS_SRC/iconengines/libqsvgicon.so" "$APPDIR/usr/plugins/iconengines/"
 if [ -d "$QT_PLUGINS_SRC/multimedia" ]; then
     cp -r "$QT_PLUGINS_SRC/multimedia/." "$APPDIR/usr/plugins/multimedia/"
 fi

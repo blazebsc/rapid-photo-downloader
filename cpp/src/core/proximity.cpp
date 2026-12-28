@@ -8,7 +8,13 @@
 namespace {
 QString shortTime(const QDateTime &dt)
 {
-    return QLocale::system().toString(dt.time(), QLocale::ShortFormat);
+    QString text = QLocale::system().toString(dt.time(), QLocale::ShortFormat);
+    // Qt 6 formats the day-period suffix lowercase ("am"); the original UI shows "AM".
+    if (text.endsWith(QStringLiteral("am"), Qt::CaseInsensitive))
+        text.replace(text.size() - 2, 2, QStringLiteral("AM"));
+    else if (text.endsWith(QStringLiteral("pm"), Qt::CaseInsensitive))
+        text.replace(text.size() - 2, 2, QStringLiteral("PM"));
+    return text;
 }
 
 QString shortDate(const QDateTime &dt, bool includeYear)

@@ -14,7 +14,10 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontMetrics>
+#include <QFrame>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
@@ -22,33 +25,43 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
-#include <QMenuBar>
 #include <QMessageBox>
 #include <QMetaObject>
+#include <QPainter>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QResizeEvent>
+#include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStyle>
+#include <QStyleOption>
+#include <QStyleOptionButton>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStatusBar>
-#include <QStyle>
 #include <QThread>
 #include <QTimer>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 #include "core/deviceactions.h"
 #include "core/devicefactory.h"
 #include "core/exiftoolprocess.h"
 #include "core/preferences.h"
+#include "ui/originalwidgets.h"
 #include "ui/panels.h"
 #include "ui/preferencesdialog.h"
 #include "ui/theme.h"
@@ -73,25 +86,138 @@ QString formatSize(qint64 bytes)
     return QStringLiteral("%1 GB").arg(mb / 1024.0, 0, 'f', 2);
 }
 
-bool isDarkUi(const QWidget *widget)
+QString sourceButtonStyle(const QWidget *widget)
 {
-    return widget->palette().color(QPalette::Window).lightness() < 128;
+    const QPalette pal = widget->palette();
+    const QColor window = pal.color(QPalette::Window);
+    const QColor hover = rpd::isDark(widget) ? pal.color(QPalette::Highlight)
+                                             : window.darker(110);
+    const QFontMetrics fm(widget->font());
+    const int fontHeight = fm.height();
+    const int side = qMax(2, (fontHeight + 3) / 4 + 2);
+    const int bottom = 4;
+    const int top = 4;
+    return QStringLiteral(R"(
+        QPushButton {
+            background-color: %1;
+            border: 0px;
+            outline: none;
+            color: %2;
+            padding-left: %3px;
+            padding-right: %3px;
+            padding-top: %4px;
+            padding-bottom: %5px;
+        }
+        QPushButton:checked {
+            background-color: %1;
+            border: none;
+        }
+        QPushButton:hover {
+            background-color: %6;
+            border-style: inset;
+        }
+    )")
+        .arg(window.name(), pal.color(QPalette::WindowText).name(), QString::number(side),
+             QString::number(top), QString::number(bottom), hover.name());
 }
 
-QColor successColor(const QWidget *widget)
+QString menuButtonStyle(const QWidget *widget)
 {
-    return isDarkUi(widget) ? QColor(63, 185, 80) : QColor(22, 163, 74);
+    const QPalette pal = widget->palette();
+    const QColor hover = rpd::isDark(widget) ? pal.color(QPalette::Highlight)
+                                             : pal.color(QPalette::Window).darker(110);
+    return QStringLiteral(R"(
+        QToolButton { border: none; background: transparent; }
+        QToolButton::menu-indicator { image: none; }
+        QToolButton:hover { background-color: %1; outline: none; }
+    )")
+        .arg(hover.name());
 }
 
-QColor dangerColor(const QWidget *widget)
+QString formatFileTypeCounts(int photos, int videos)
 {
-    return isDarkUi(widget) ? QColor(248, 113, 113) : QColor(220, 38, 38);
+    auto part = [](int count, const QString &singular, const QString &plural) -> QString {
+        if (count <= 1)
+            return count == 1 ? QStringLiteral("1 ") + singular : QString();
+        return QStringLiteral("%1 %2").arg(count).arg(plural);
+    };
+    const QString p = part(photos, QObject::tr("Photo"), QObject::tr("Photos"));
+    const QString v = part(videos, QObject::tr("Video"), QObject::tr("Videos"));
+    if (!p.isEmpty() && !v.isEmpty())
+        return QObject::tr("%1 and %2").arg(p, v);
+    return p.isEmpty() ? v : p;
 }
 
-QColor mutedColor(const QWidget *widget)
+// QStatusBar whose text and progress bar align with the reference layout.
+class RpdStatusBar : public QStatusBar
 {
-    return widget->palette().color(QPalette::Disabled, QPalette::Text);
-}
+public:
+    explicit RpdStatusBar(QWidget *parent = nullptr)
+        : QStatusBar(parent)
+    {
+        setSizeGripEnabled(true);
+    }
+
+    void showMessage(const QString &message, int timeout = 0)
+    {
+        message_ = message;
+        update();
+        if (timeout > 0) {
+            QTimer::singleShot(timeout, this, [this, message]() {
+                if (message_ == message) {
+                    message_.clear();
+                    update();
+                }
+            });
+        }
+    }
+
+    void clearMessage()
+    {
+        message_.clear();
+        update();
+    }
+
+    void setProgressWidget(QWidget *widget) { progress_ = widget; }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.fillRect(rect(), palette().color(QPalette::Window));
+        if (!message_.isEmpty()) {
+            p.setPen(palette().color(QPalette::WindowText));
+            p.setFont(font());
+            p.drawText(QRect(6, -2, width() - 180, height()),
+                       Qt::AlignLeft | Qt::AlignVCenter, message_);
+        }
+    }
+
+    bool event(QEvent *event) override
+    {
+        const bool result = QStatusBar::event(event);
+        if (event->type() == QEvent::LayoutRequest || event->type() == QEvent::Resize)
+            placeProgress();
+        return result;
+    }
+
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QStatusBar::resizeEvent(event);
+        placeProgress();
+    }
+
+private:
+    void placeProgress()
+    {
+        if (progress_)
+            progress_->setGeometry(progress_->x(), 1, progress_->width(),
+                                   progress_->height());
+    }
+
+    QString message_;
+    QWidget *progress_ = nullptr;
+};
 } // namespace
 
 MainWindow::MainWindow(const AppCore::Options &options, QWidget *parent)
@@ -101,7 +227,14 @@ MainWindow::MainWindow(const AppCore::Options &options, QWidget *parent)
     , shutdownFlag_(std::make_shared<std::atomic_bool>(false))
 {
     setWindowTitle(tr("Rapid Photo Downloader"));
-    resize(1440, 900);
+    {
+        QScreen *screen = QGuiApplication::primaryScreen();
+        const QRect avail = screen ? screen->availableGeometry()
+                                   : QRect(0, 0, 1156, 770);
+        const int w = qMin(1156, qMax(760, avail.width() - 4));
+        const int h = qMin(static_cast<int>(w / 1.5), qMax(540, avail.height() - 4));
+        resize(w, h);
+    }
 
     setupUi();
     setupMenus();
@@ -109,7 +242,7 @@ MainWindow::MainWindow(const AppCore::Options &options, QWidget *parent)
 
     QSettings settings(QStringLiteral("Rapid Photo Downloader"),
                        QStringLiteral("Rapid Photo Downloader"));
-    const QByteArray geom = settings.value(QStringLiteral("CppGui/mainWindowGeometry")).toByteArray();
+    const QByteArray geom = settings.value(QStringLiteral("CppGui/mainWindowGeometryV2")).toByteArray();
     if (!geom.isEmpty())
         restoreGeometry(geom);
 
@@ -122,12 +255,14 @@ MainWindow::MainWindow(const AppCore::Options &options, QWidget *parent)
     // Restore "This Computer" state.
     const QString tcPath = core_.prefs().value(QStringLiteral("this_computer_path")).toString();
     sourcePanel_->setThisComputerPath(tcPath);
+    sourcePanel_->setDevicesAutoDetection(core_.prefs().deviceAutodetection());
     if (core_.prefs().thisComputerSource() && QFileInfo(tcPath).isDir()) {
         sourcePanel_->setThisComputerChecked(true);
         onThisComputerToggled(true, tcPath);
     }
 
     progressLabel_->setText(tr("Ready"));
+    updateSourceButtonLabel();
     updateSelectionSummary();
 }
 
@@ -146,126 +281,279 @@ MainWindow::~MainWindow()
 void MainWindow::setupUi()
 {
     auto *central = new QWidget;
-    auto *outer = new QHBoxLayout(central);
-    outer->setContentsMargins(8, 8, 8, 8);
+    auto *vertical = new QVBoxLayout(central);
+    vertical->setContentsMargins(0, 0, 0, 0);
+    vertical->setSpacing(0);
 
-    auto *splitter = new QSplitter(Qt::Horizontal);
-    outer->addWidget(splitter);
+    // ----- Top bar ---------------------------------------------------------
+    auto *topBar = new QWidget(central);
+    topBar->setFixedHeight(56);
+    auto *topLayout = new QHBoxLayout(topBar);
+    topLayout->setContentsMargins(0, 0, 8, 0);
+    topLayout->setSpacing(8);
 
-    // Left: sources + timeline
-    auto *leftSplitter = new QSplitter(Qt::Vertical);
-    sourcePanel_ = new SourcePanel;
-    sourcePanel_->setMinimumWidth(290);
-    timelinePanel_ = new TimelinePanel(core_.prefs());
+    sourceButton_ = new QPushButton(topBar);
+    sourceButton_->setCheckable(true);
+    sourceButton_->setChecked(true);
+    sourceButton_->setFlat(true);
+    sourceButton_->setCursor(Qt::PointingHandCursor);
+    sourceButton_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Maximum);
+    QFont sourceFont = sourceButton_->font();
+    sourceFont.setPointSize(sourceFont.pointSize() + 8);
+    sourceButton_->setFont(sourceFont);
+    sourceButton_->setIconSize(QSize(sourceFont.pointSize() + 10, sourceFont.pointSize() + 10));
+    sourceButton_->setText(tr(" Select Source"));
+    topLayout->addWidget(sourceButton_, 0, Qt::AlignVCenter);
+    topLayout->addStretch(1);
+
+    downloadButton_ = new QPushButton(tr("Download"), topBar);
+    downloadButton_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Maximum);
+    downloadButton_->setCursor(Qt::PointingHandCursor);
+    downloadButton_->setDefault(true);
+    rpd::polishDownloadButton(downloadButton_);
+    topLayout->addWidget(downloadButton_, 0, Qt::AlignVCenter);
+
+    menuButton_ = new QToolButton(topBar);
+    menuButton_->setPopupMode(QToolButton::InstantPopup);
+    menuButton_->setAutoRaise(true);
+    menuButton_->setCursor(Qt::PointingHandCursor);
+    menuButton_->setFixedSize(24, 24);
+    menuButton_->setIconSize(QSize(20, 20));
+    topLayout->addWidget(menuButton_, 0, Qt::AlignVCenter);
+    vertical->addWidget(topBar);
+
+    // ----- Central row -----------------------------------------------------
+    auto *centralLayout = new QHBoxLayout;
+    centralLayout->setContentsMargins(0, 0, 0, 0);
+    centralLayout->setSpacing(6);
+
+    auto *leftBar = new QWidget(central);
+    leftBar->setFixedWidth(29);
+    auto *leftBarLayout = new QVBoxLayout(leftBar);
+    leftBarLayout->setContentsMargins(0, 0, 0, 0);
+    leftBarLayout->setSpacing(0);
+    timelineButton_ = new RotatedButton(tr("Timeline"), RotatedButton::LeftSide, leftBar);
+    timelineButton_->setChecked(true);
+    leftBarLayout->addWidget(timelineButton_);
+    leftBarLayout->addStretch(100);
+    centralLayout->addWidget(leftBar);
+
+    centerSplitter_ = new QSplitter(Qt::Horizontal, central);
+    centerSplitter_->setHandleWidth(4);
+    centerSplitter_->setChildrenCollapsible(false);
+
+    auto *leftContainer = new QWidget(centerSplitter_);
+    leftContainer->setMinimumWidth(232);
+    auto *leftContainerLayout = new QVBoxLayout(leftContainer);
+    leftContainerLayout->setContentsMargins(0, 0, 0, 0);
+    leftContainerLayout->setSpacing(0);
+    auto *leftSplitter = new QSplitter(Qt::Vertical, leftContainer);
+    leftSplitter->setHandleWidth(4);
+    leftSplitter->setChildrenCollapsible(false);
+    sourcePanel_ = new SourcePanel(leftSplitter);
+    timelinePanel_ = new TimelinePanel(core_.prefs(), leftSplitter);
     leftSplitter->addWidget(sourcePanel_);
     leftSplitter->addWidget(timelinePanel_);
-    leftSplitter->setStretchFactor(0, 1);
+    leftSplitter->setStretchFactor(0, 0);
     leftSplitter->setStretchFactor(1, 1);
-    leftSplitter->setSizes({420, 380});
-    splitter->addWidget(leftSplitter);
-    connect(sourcePanel_, &SourcePanel::deviceToggled, this, &MainWindow::onDeviceToggled);
-    connect(sourcePanel_, &SourcePanel::thisComputerToggled, this,
-            &MainWindow::onThisComputerToggled);
-    connect(timelinePanel_, &TimelinePanel::filesSelected, this,
-            &MainWindow::onTimelineFilesSelected);
-    connect(sourcePanel_, &SourcePanel::deviceSelected, this, &MainWindow::onDeviceSelected);
+    leftSplitter->setSizes({306, 326});
+    leftContainerLayout->addWidget(leftSplitter);
+    centerSplitter_->addWidget(leftContainer);
 
-    // Center: thumbnails and controls
-    auto *center = new QWidget;
-    auto *centerLayout = new QVBoxLayout(center);
-    centerLayout->setContentsMargins(8, 4, 8, 4);
-    centerLayout->setSpacing(8);
-
-    auto *topRow = new QHBoxLayout;
-    selectionLabel_ = new QLabel;
-    selectionLabel_->setObjectName(QStringLiteral("selectionLabel"));
-    showNewOnly_ = new QCheckBox(tr("Show new files only"));
-    auto *selectAllButton = new QPushButton(tr("Select All"));
-    auto *selectNoneButton = new QPushButton(tr("Select None"));
-    topRow->addWidget(selectionLabel_, 1);
-    topRow->addWidget(showNewOnly_);
-    topRow->addWidget(selectAllButton);
-    topRow->addWidget(selectNoneButton);
-    centerLayout->addLayout(topRow);
-
-    grid_ = new QListWidget;
+    grid_ = new QListWidget(centerSplitter_);
+    grid_->setObjectName(QStringLiteral("thumbnailView"));
     grid_->setViewMode(QListView::IconMode);
-    grid_->setIconSize(QSize(160, 120));
-    grid_->setGridSize(QSize(204, 194));
-    grid_->setSpacing(8);
+    grid_->setFlow(QListView::LeftToRight);
+    grid_->setWrapping(true);
+    grid_->setIconSize(QSize(160, 160));
+    grid_->setGridSize(QSize(190, 209));
+    grid_->setSpacing(0);
     grid_->setResizeMode(QListView::Adjust);
     grid_->setMovement(QListView::Static);
     grid_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     grid_->setUniformItemSizes(true);
-    grid_->setWordWrap(true);
-    centerLayout->addWidget(grid_, 1);
+    grid_->setWordWrap(false);
+    grid_->setFrameShape(QFrame::StyledPanel);
+    grid_->setFrameShadow(QFrame::Plain);
+    grid_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    grid_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    grid_->setItemDelegate(new ThumbnailDelegate(grid_));
+    centerSplitter_->addWidget(grid_);
 
-    auto *bottomRow = new QHBoxLayout;
-    bottomRow->setSpacing(8);
-    downloadButton_ = new QPushButton(tr("Download"));
-    downloadButton_->setObjectName(QStringLiteral("primaryButton"));
-    downloadButton_->setMinimumHeight(34);
-    cancelButton_ = new QPushButton(tr("Cancel"));
-    cancelButton_->setObjectName(QStringLiteral("dangerButton"));
-    cancelButton_->setEnabled(false);
-    cancelButton_->setMinimumHeight(34);
-    progressBar_ = new QProgressBar;
-    progressBar_->setRange(0, 100);
-    progressBar_->setValue(0);
-    progressLabel_ = new QLabel;
-    progressLabel_->setObjectName(QStringLiteral("progressLabel"));
-    progressLabel_->setMinimumWidth(200);
-    bottomRow->addWidget(downloadButton_);
-    bottomRow->addWidget(cancelButton_);
-    bottomRow->addWidget(progressBar_, 1);
-    bottomRow->addWidget(progressLabel_);
-    centerLayout->addLayout(bottomRow);
-    splitter->addWidget(center);
+    rightStack_ = new QStackedWidget(centerSplitter_);
+    rightStack_->setMinimumWidth(232);
+    destinationPanel_ = new DestinationPanel(core_.prefs(), rightStack_);
+    renamePanel_ = new RenamePanel(core_.prefs(), rightStack_);
+    jobCodePanel_ = new JobCodePanel(core_.prefs(), rightStack_);
+    backupPanel_ = new BackupPanel(core_.prefs(), rightStack_);
+    auto makeScrollPage = [this](QWidget *page) -> QScrollArea * {
+        page->setAutoFillBackground(true);
+        page->setBackgroundRole(QPalette::Window);
+        auto *scroll = new QScrollArea(rightStack_);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+        scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scroll->horizontalScrollBar()->setFixedHeight(15);
+        scroll->setWidget(page);
+        return scroll;
+    };
+    rightStack_->addWidget(destinationPanel_);
+    rightStack_->addWidget(makeScrollPage(renamePanel_));
+    rightStack_->addWidget(makeScrollPage(jobCodePanel_));
+    rightStack_->addWidget(makeScrollPage(backupPanel_));
+    centerSplitter_->addWidget(rightStack_);
 
-    // Right: settings panels inside scroll area
-    auto *rightScroll = new QScrollArea;
-    rightScroll->setWidgetResizable(true);
-    rightScroll->setMinimumWidth(400);
-    rightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    auto *rightWidget = new QWidget;
-    auto *rightLayout = new QVBoxLayout(rightWidget);
-    rightLayout->setContentsMargins(6, 4, 6, 4);
-    rightLayout->setSpacing(10);
-    destinationPanel_ = new DestinationPanel(core_.prefs(), rightWidget);
-    renamePanel_ = new RenamePanel(core_.prefs(), rightWidget);
-    backupPanel_ = new BackupPanel(core_.prefs(), rightWidget);
-    jobCodePanel_ = new JobCodePanel(core_.prefs(), rightWidget);
-    rightLayout->addWidget(destinationPanel_);
-    rightLayout->addWidget(jobCodePanel_);
-    rightLayout->addWidget(renamePanel_);
-    rightLayout->addWidget(backupPanel_);
-    rightLayout->addStretch();
-    rightScroll->setWidget(rightWidget);
-    splitter->addWidget(rightScroll);
+    centerSplitter_->setStretchFactor(0, 0);
+    centerSplitter_->setStretchFactor(1, 1);
+    centerSplitter_->setStretchFactor(2, 0);
+    const int centerWidth = qMax(220, width() - 542);
+    centerSplitter_->setSizes({232, centerWidth, 232});
+    centralLayout->addWidget(centerSplitter_, 1);
 
-    splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 1);
-    splitter->setStretchFactor(2, 0);
-    splitter->setHandleWidth(5);
-    splitter->setSizes({300, 690, 430});
+    auto *rightBar = new QWidget(central);
+    rightBar->setFixedWidth(29);
+    auto *rightBarLayout = new QVBoxLayout(rightBar);
+    rightBarLayout->setContentsMargins(0, 0, 0, 0);
+    rightBarLayout->setSpacing(6);
+    destinationButton_ = new RotatedButton(tr("Destination"), RotatedButton::RightSide, rightBar);
+    renameButton_ = new RotatedButton(tr("Rename"), RotatedButton::RightSide, rightBar);
+    jobCodeButton_ = new RotatedButton(tr("Job Code"), RotatedButton::RightSide, rightBar);
+    backupButton_ = new RotatedButton(tr("Back Up"), RotatedButton::RightSide, rightBar);
+    destinationButton_->setChecked(true);
+    rightBarLayout->addWidget(destinationButton_);
+    rightBarLayout->addWidget(renameButton_);
+    rightBarLayout->addWidget(jobCodeButton_);
+    rightBarLayout->addWidget(backupButton_);
+    rightBarLayout->addStretch(100);
+    centralLayout->addWidget(rightBar);
+
+    vertical->addLayout(centralLayout, 1);
+
+    // ----- Bottom thumbnail controls --------------------------------------
+    auto *thumbControl = new QWidget(central);
+    thumbControl->setFixedHeight(47);
+    auto *controls = new QHBoxLayout(thumbControl);
+    const int fontHeight = QFontMetrics(QFont()).height();
+    const int hmargin = 29 + 6;
+    const int vmargin = fontHeight / 2;
+    controls->setContentsMargins(hmargin, vmargin + 2, hmargin, qMax(0, vmargin - 2));
+    controls->setSpacing(6);
+    QFont smallFont = QApplication::font();
+    smallFont.setPointSize(qMax(5, smallFont.pointSize() - 2));
+
+    auto makeSmallLabel = [&](const QString &text) {
+        auto *label = new QLabel(text, thumbControl);
+        label->setFont(smallFont);
+        label->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+        return label;
+    };
+    QLabel *showLabel = makeSmallLabel(tr("Show:"));
+    showCombo_ = new ChevronCombo(false, thumbControl);
+    showCombo_->addItem(tr("All"));
+    showCombo_->addItem(tr("New"));
+    showCombo_->setFont(smallFont);
+    QLabel *sortLabel = makeSmallLabel(tr("Sort:"));
+    sortCombo_ = new ChevronCombo(false, thumbControl);
+    sortCombo_->addItems({tr("Modification Time"), tr("Checked State"), tr("Filename"),
+                          tr("Extension"), tr("File Type"), tr("Device")});
+    sortCombo_->setFont(smallFont);
+    sortOrderCombo_ = new ChevronCombo(false, thumbControl);
+    sortOrderCombo_->addItems({tr("Ascending"), tr("Descending")});
+    sortOrderCombo_->setFont(smallFont);
+    controls->addWidget(showLabel);
+    controls->addWidget(showCombo_);
+    controls->addSpacing(fontHeight * 2);
+    controls->addWidget(sortLabel);
+    controls->addWidget(sortCombo_);
+    controls->addWidget(sortOrderCombo_);
+    controls->addStretch(1);
+
+    QLabel *checkAllLabel = makeSmallLabel(tr("Select All:"));
+    photosCheck_ = new QCheckBox(tr("Photos") + QStringLiteral(" "), thumbControl);
+    videosCheck_ = new QCheckBox(tr("Videos"), thumbControl);
+    const QString checkStyle = QStringLiteral("QCheckBox { border: none; outline: none; spacing: %1px; }")
+                                   .arg(qMax(1, 6 / 2));
+    photosCheck_->setStyleSheet(checkStyle);
+    videosCheck_->setStyleSheet(checkStyle);
+    photosCheck_->setFont(smallFont);
+    videosCheck_->setFont(smallFont);
+    controls->addWidget(checkAllLabel);
+    controls->addWidget(photosCheck_);
+    controls->addWidget(videosCheck_);
+    vertical->addWidget(thumbControl);
+
     setCentralWidget(central);
-    statusBar()->showMessage(tr("Ready"));
-    errorButton_ = new QPushButton(tr("Errors: 0"));
-    errorButton_->setObjectName(QStringLiteral("errorButton"));
+
+    // ----- Status bar ------------------------------------------------------
+    setStatusBar(new RpdStatusBar(this));
+    statusBar()->setFixedHeight(30);
+    errorButton_ = new QPushButton(tr("Errors: 0"), this);
     errorButton_->setFlat(true);
+    errorButton_->setCursor(Qt::PointingHandCursor);
+    errorButton_->setStyleSheet(
+        QStringLiteral("QPushButton { border: none; background: transparent; padding: 1px 6px; }"));
     errorButton_->setToolTip(tr("Open the error log"));
+    errorButton_->setVisible(false);
     connect(errorButton_, &QPushButton::clicked, this, &MainWindow::showErrorLog);
     statusBar()->addPermanentWidget(errorButton_);
+    progressBar_ = new QProgressBar(this);
+    progressBar_->setObjectName(QStringLiteral("statusProgress"));
+    progressBar_->setMaximumWidth(fontHeight * 9);
+    progressBar_->setRange(0, 100);
+    progressBar_->setValue(0);
+    progressBar_->setFixedHeight(25);
+    progressBar_->setTextVisible(false);
+    statusBar()->addPermanentWidget(progressBar_, 1);
+    if (auto *rpdBar = static_cast<RpdStatusBar *>(statusBar()))
+        rpdBar->setProgressWidget(progressBar_);
 
-    connect(showNewOnly_, &QCheckBox::toggled, this, [this](bool checked) {
-        for (GridEntry &entry : gridEntries_) {
-            entry.item->setHidden(checked && entry.file.previouslyDownloaded);
-        }
-        updateSelectionSummary();
-        updateFoldersPreview();
+    progressLabel_ = new QLabel(this);
+    progressLabel_->hide();
+    selectionLabel_ = new QLabel(this);
+    selectionLabel_->hide();
+    cancelButton_ = new QPushButton(tr("Cancel"), this);
+    cancelButton_->hide();
+
+    // Connections
+    connect(sourceButton_, &QPushButton::toggled, this, [this](bool on) {
+        if (sourcePanel_)
+            sourcePanel_->setVisible(on);
     });
-    connect(selectAllButton, &QPushButton::clicked, this, &MainWindow::selectAll);
-    connect(selectNoneButton, &QPushButton::clicked, this, &MainWindow::selectNone);
+    connect(timelineButton_, &QPushButton::toggled, this, [this](bool on) {
+        if (timelinePanel_)
+            timelinePanel_->setVisible(on);
+    });
+    auto wireRightButton = [this](RotatedButton *button, int index) {
+        connect(button, &QPushButton::clicked, this, [this, button, index](bool checked) {
+            if (checked) {
+                for (RotatedButton *other : {destinationButton_, renameButton_, jobCodeButton_,
+                                             backupButton_}) {
+                    if (other != button)
+                        other->setChecked(false);
+                }
+                rightStack_->setCurrentIndex(index);
+                rightStack_->setVisible(true);
+            } else {
+                rightStack_->setVisible(false);
+            }
+        });
+    };
+    wireRightButton(destinationButton_, 0);
+    wireRightButton(renameButton_, 1);
+    wireRightButton(jobCodeButton_, 2);
+    wireRightButton(backupButton_, 3);
+
+    connect(showCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this](int) { applyGridFilter(); });
+    connect(sortCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this](int) { applyGridSort(); });
+    connect(sortOrderCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this](int) { applyGridSort(); });
+    connect(photosCheck_, &QCheckBox::toggled, this,
+            [this](bool on) { selectAllType(FileKind::Photo, on); });
+    connect(videosCheck_, &QCheckBox::toggled, this,
+            [this](bool on) { selectAllType(FileKind::Video, on); });
     connect(downloadButton_, &QPushButton::clicked, this, &MainWindow::startDownload);
     connect(cancelButton_, &QPushButton::clicked, this, &MainWindow::cancelDownload);
     connect(grid_, &QListWidget::itemChanged, this, [this](QListWidgetItem *) {
@@ -274,6 +562,10 @@ void MainWindow::setupUi()
             updateFoldersPreview();
         }
     });
+    connect(grid_, &QListWidget::itemSelectionChanged, this, [this]() {
+        if (jobCodePanel_)
+            jobCodePanel_->setFileSelectionAvailable(!grid_->selectedItems().isEmpty());
+    });
 
     connect(destinationPanel_, &DestinationPanel::preferencesChanged, this,
             &MainWindow::onPreferencesChanged);
@@ -281,80 +573,49 @@ void MainWindow::setupUi()
             &MainWindow::onPreferencesChanged);
     connect(backupPanel_, &BackupPanel::preferencesChanged, this,
             &MainWindow::onPreferencesChanged);
-    connect(jobCodePanel_, &JobCodePanel::jobCodeChanged, this, [this](const QString &) {
-        onPreferencesChanged();
+    connect(jobCodePanel_, &JobCodePanel::jobCodeChanged, this,
+            [this](const QString &) { onPreferencesChanged(); });
+    connect(sourcePanel_, &SourcePanel::deviceToggled, this, &MainWindow::onDeviceToggled);
+    connect(sourcePanel_, &SourcePanel::thisComputerToggled, this,
+            &MainWindow::onThisComputerToggled);
+    connect(sourcePanel_, &SourcePanel::devicesAutoDetectionToggled, this, [this](bool on) {
+        core_.prefs().setValue(QStringLiteral("device_autodetection"), on);
+        core_.prefs().sync();
+        refreshDevices();
     });
+    connect(timelinePanel_, &TimelinePanel::filesSelected, this,
+            &MainWindow::onTimelineFilesSelected);
+    connect(sourcePanel_, &SourcePanel::deviceSelected, this, &MainWindow::onDeviceSelected);
 }
 
 void MainWindow::setupMenus()
 {
-    QMenu *fileMenu = menuBar()->addMenu(tr("&File"));
-    fileMenu->addAction(tr("&Refresh Devices"), QKeySequence(Qt::Key_F5), this,
-                        &MainWindow::refreshDevices);
-    fileMenu->addAction(tr("&Rescan Checked Devices"), QKeySequence(Qt::CTRL | Qt::Key_R), this,
-                        &MainWindow::rescanCheckedDevices);
-    fileMenu->addSeparator();
-    fileMenu->addAction(tr("&Preferences..."), QKeySequence(Qt::CTRL | Qt::Key_P), this,
-                        &MainWindow::showPreferences);
-    fileMenu->addSeparator();
-    fileMenu->addAction(tr("&Quit"), QKeySequence(Qt::CTRL | Qt::Key_Q), this,
-                        [this]() { close(); });
-
-    QMenu *editMenu = menuBar()->addMenu(tr("&Edit"));
-    editMenu->addAction(tr("Select &All"), QKeySequence::SelectAll, this, &MainWindow::selectAll);
-    editMenu->addAction(tr("Select &None"), QKeySequence(Qt::CTRL | Qt::Key_D), this,
-                        &MainWindow::selectNone);
-    editMenu->addSeparator();
-    editMenu->addAction(tr("Clear Completed Downloads"), this,
-                        &MainWindow::clearCompletedDownloads);
-
-    QMenu *downloadMenu = menuBar()->addMenu(tr("&Download"));
-    downloadMenu->addAction(tr("&Start Download"), QKeySequence(Qt::CTRL | Qt::Key_Return),
-                            this, &MainWindow::startDownload);
-    downloadMenu->addAction(tr("&Cancel Download"), this, &MainWindow::cancelDownload);
-
-    QMenu *deviceMenu = menuBar()->addMenu(tr("&Device"));
-    ejectAction_ = deviceMenu->addAction(tr("&Eject / Unmount Selected Device"), this,
-                                         &MainWindow::ejectSelectedDevice);
-    ejectAction_->setEnabled(false);
-    rescanSelectedAction_ = deviceMenu->addAction(tr("Rescan Selected &Device"), this, [this]() {
-        if (!selectedDeviceUri_.isEmpty())
-            onDeviceToggled(selectedDeviceUri_, true);
-    });
-    rescanSelectedAction_->setEnabled(false);
-
-    QMenu *viewMenu = menuBar()->addMenu(tr("&View"));
-    QMenu *themeMenu = viewMenu->addMenu(tr("&Theme"));
-    auto *themeGroup = new QActionGroup(this);
-    themeGroup->setExclusive(true);
-    const QList<QPair<QString, QString>> themeOptions = {
-        {QStringLiteral("system"), tr("System")},
-        {QStringLiteral("light"), tr("Light")},
-        {QStringLiteral("dark"), tr("Dark")},
-    };
-    for (const auto &option : themeOptions) {
-        QAction *action = themeMenu->addAction(option.second);
-        action->setCheckable(true);
-        action->setData(option.first);
-        themeGroup->addAction(action);
-        themeActions_.insert(option.first, action);
-        connect(action, &QAction::triggered, this, [this, mode = option.first]() {
-            core_.prefs().setValue(QStringLiteral("theme"), mode);
-            core_.prefs().sync();
-            applyThemeFromPrefs();
-        });
+    auto *menu = new QMenu(this);
+    QAction *downloadAct = menu->addAction(tr("Download"), this, &MainWindow::startDownload);
+    downloadAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return));
+    QAction *cancelAct = menu->addAction(tr("Cancel Download"), this, &MainWindow::cancelDownload);
+    cancelAct->setObjectName(QStringLiteral("cancelDownloadAct"));
+    cancelAct->setVisible(false);
+    menu->addAction(tr("Preferences..."), QKeySequence(Qt::CTRL | Qt::Key_P), this,
+                    &MainWindow::showPreferences);
+    menu->addSeparator();
+    menu->addAction(tr("Error Log..."), this, &MainWindow::showErrorLog);
+    menu->addAction(tr("Clear Completed Downloads"), this, &MainWindow::clearCompletedDownloads);
+    menu->addSeparator();
+    menu->addAction(tr("Get Help Online..."), QKeySequence(Qt::Key_F1), this, &MainWindow::openHelp);
+    menu->addAction(tr("Tip of the Day..."), this, &MainWindow::showDidYouKnow);
+    menu->addAction(tr("Report a Problem..."), this, &MainWindow::reportProblem);
+    menu->addAction(tr("Make a Donation..."), this, &MainWindow::openDonate);
+    menu->addAction(tr("Translate this Application..."), this, &MainWindow::openTranslate);
+    menu->addAction(tr("About"), this, &MainWindow::showAbout);
+    menu->addSeparator();
+    menu->addAction(tr("Quit"), QKeySequence(Qt::CTRL | Qt::Key_Q), this, [this]() { close(); });
+    for (QAction *action : menu->actions()) {
+        if (!action->isSeparator())
+            addAction(action);
     }
-
-    QMenu *helpMenu = menuBar()->addMenu(tr("&Help"));
-    helpMenu->addAction(tr("&Get Help Online..."), QKeySequence(Qt::Key_F1), this,
-                        &MainWindow::openHelp);
-    helpMenu->addAction(tr("&Tip of the Day..."), this, &MainWindow::showDidYouKnow);
-    helpMenu->addAction(tr("Error &Log..."), this, &MainWindow::showErrorLog);
-    helpMenu->addAction(tr("&Report a Problem..."), this, &MainWindow::reportProblem);
-    helpMenu->addAction(tr("Make a &Donation..."), this, &MainWindow::openDonate);
-    helpMenu->addAction(tr("&Translate this Application..."), this, &MainWindow::openTranslate);
-    helpMenu->addSeparator();
-    helpMenu->addAction(tr("&About"), this, &MainWindow::showAbout);
+    if (menuButton_)
+        menuButton_->setMenu(menu);
 }
 
 void MainWindow::trackThread(QThread *thread)
@@ -404,7 +665,8 @@ void MainWindow::refreshDevices()
     if (downloading_ || shuttingDown_)
         return;
 
-    const QVector<DeviceInfo> found = core_.discoverDevices();
+    const QVector<DeviceInfo> found =
+        core_.prefs().deviceAutodetection() ? core_.discoverDevices() : QVector<DeviceInfo>{};
     QSet<QString> foundUris;
     for (const DeviceInfo &info : found)
         foundUris.insert(info.uri);
@@ -435,6 +697,7 @@ void MainWindow::refreshDevices()
     }
     rebuildSourceIndex();
     sourcePanel_->setDevices(found);
+    updateSourceButtonLabel();
     updateSelectionSummary();
 }
 
@@ -511,6 +774,7 @@ void MainWindow::onThisComputerToggled(bool checked, const QString &path)
     core_.prefs().setValue(QStringLiteral("this_computer_path"), path);
     core_.prefs().setValue(QStringLiteral("this_computer_source"), checked);
     core_.prefs().sync();
+    updateSourceButtonLabel();
 
     if (!checked)
         return;
@@ -538,6 +802,7 @@ void MainWindow::onThisComputerToggled(bool checked, const QString &path)
         existing->checked = true;
         startScanForSource(uri);
     }
+    updateSourceButtonLabel();
 }
 
 void MainWindow::startScanForSource(const QString &uri)
@@ -608,17 +873,26 @@ void MainWindow::addGridEntriesForSource(const QString &uri, const ScanResult &s
 
     updatingGrid_ = true;
     QVector<ThumbJob> jobs;
-    const bool newOnly = showNewOnly_->isChecked();
     for (const ScannedFile &sf : scan.files) {
         GridEntry entry;
         entry.sourceUri = uri;
         entry.file = sf;
         entry.item = new QListWidgetItem(sf.file.name);
-        entry.item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
-        entry.item->setSizeHint(QSize(180, 165));
-        entry.item->setCheckState(sf.previouslyDownloaded ? Qt::Unchecked : Qt::Checked);
-        entry.item->setIcon(QIcon(style()->standardIcon(
-            sf.file.kind == FileKind::Video ? QStyle::SP_MediaPlay : QStyle::SP_FileIcon)));
+        entry.item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        entry.item->setSizeHint(QSize(182, 201));
+        entry.item->setData(Qt::CheckStateRole,
+                            sf.previouslyDownloaded ? Qt::Unchecked : Qt::Checked);
+        const QString ext = extractExtension(sf.file.name);
+        entry.item->setData(Qt::UserRole + 12, ext.toUpper());
+        entry.item->setData(Qt::UserRole + 13,
+                            static_cast<int>(extensionType(ext)));
+        entry.item->setData(Qt::UserRole + 10, false);
+        entry.item->setData(Qt::UserRole + 11, false);
+        entry.item->setData(Qt::UserRole + 14, sf.previouslyDownloaded);
+        const QString placeholder = sf.file.kind == FileKind::Video
+                                        ? QStringLiteral(":/assets/thumbnail/video.svg")
+                                        : QStringLiteral(":/assets/thumbnail/photo.svg");
+        entry.item->setIcon(QIcon(placeholder));
 
         QStringList tip;
         tip << tr("Path: %1").arg(sf.file.sourcePath())
@@ -629,9 +903,6 @@ void MainWindow::addGridEntriesForSource(const QString &uri, const ScanResult &s
         if (sf.previouslyDownloaded)
             tip << tr("Previously downloaded: %1").arg(sf.previousDownloadName);
         entry.item->setToolTip(tip.join(QLatin1Char('\n')));
-        if (sf.previouslyDownloaded)
-            entry.item->setForeground(mutedColor(this));
-        entry.item->setHidden(newOnly && sf.previouslyDownloaded);
 
         const int index = gridEntries_.size();
         gridEntries_.push_back(entry);
@@ -652,6 +923,8 @@ void MainWindow::addGridEntriesForSource(const QString &uri, const ScanResult &s
     }
     updatingGrid_ = false;
 
+    applyGridFilter();
+    applyGridSort();
     updateTimeline();
     updateFoldersPreview();
 
@@ -800,7 +1073,7 @@ void MainWindow::selectAll()
     updatingGrid_ = true;
     for (GridEntry &entry : gridEntries_) {
         if (!entry.item->isHidden() && !entry.downloaded)
-            entry.item->setCheckState(Qt::Checked);
+            entry.item->setData(Qt::CheckStateRole, Qt::Checked);
     }
     updatingGrid_ = false;
     updateSelectionSummary();
@@ -812,34 +1085,191 @@ void MainWindow::selectNone()
     updatingGrid_ = true;
     for (GridEntry &entry : gridEntries_) {
         if (!entry.item->isHidden())
-            entry.item->setCheckState(Qt::Unchecked);
+            entry.item->setData(Qt::CheckStateRole, Qt::Unchecked);
     }
     updatingGrid_ = false;
     updateSelectionSummary();
     updateFoldersPreview();
 }
 
-void MainWindow::updateSelectionSummary()
+void MainWindow::selectAllType(FileKind kind, bool select)
 {
-    int checked = 0;
-    int visible = 0;
-    qint64 bytes = 0;
-    for (const GridEntry &entry : gridEntries_) {
-        if (!entry.item || entry.item->isHidden())
+    bool changed = false;
+    updatingGrid_ = true;
+    for (GridEntry &entry : gridEntries_) {
+        if (!entry.item || entry.item->isHidden() || entry.downloaded)
             continue;
-        visible++;
-        if (!entry.downloaded && entry.item->checkState() == Qt::Checked) {
-            checked++;
-            bytes += qMax<qint64>(0, entry.file.file.size);
+        if (entry.file.file.kind != kind)
+            continue;
+        const Qt::CheckState wanted = select ? Qt::Checked : Qt::Unchecked;
+        if (entry.item->data(Qt::CheckStateRole).toInt() != wanted) {
+            entry.item->setData(Qt::CheckStateRole, wanted);
+            changed = true;
         }
     }
-    selectionLabel_->setText(tr("%1 of %2 files selected (%3)")
-                                 .arg(checked)
-                                 .arg(visible)
-                                 .arg(formatSize(bytes)));
-    downloadButton_->setEnabled(!downloading_ && checked > 0);
-    downloadButton_->setText(checked > 0 ? tr("Download %1 Files").arg(checked)
-                                         : tr("Download"));
+    updatingGrid_ = false;
+    if (changed) {
+        updateSelectionSummary();
+        updateFoldersPreview();
+    }
+}
+
+void MainWindow::applyGridFilter()
+{
+    if (!showCombo_)
+        return;
+    const bool newOnly = showCombo_->currentIndex() == 1;
+    const bool prev = updatingGrid_;
+    updatingGrid_ = true;
+    for (GridEntry &entry : gridEntries_) {
+        if (!entry.item)
+            continue;
+        entry.item->setHidden(newOnly && entry.file.previouslyDownloaded);
+    }
+    updatingGrid_ = prev;
+    updateSelectionSummary();
+    updateFoldersPreview();
+}
+
+void MainWindow::applyGridSort()
+{
+    if (!sortCombo_ || !sortOrderCombo_ || !grid_)
+        return;
+    const int sortIndex = sortCombo_->currentIndex();
+    const bool descending = sortOrderCombo_->currentIndex() == 1;
+    if (gridEntries_.isEmpty())
+        return;
+
+    auto checkState = [](const GridEntry &e) {
+        return e.item ? e.item->data(Qt::CheckStateRole).toInt() : 0;
+    };
+    auto less = [sortIndex, &checkState](const GridEntry &a, const GridEntry &b) {
+        switch (sortIndex) {
+        case 1: // Checked State
+            return checkState(a) < checkState(b);
+        case 2: // Filename
+            return QString::compare(a.file.file.name, b.file.file.name, Qt::CaseInsensitive) < 0;
+        case 3: // Extension
+            return QString::compare(extractExtension(a.file.file.name),
+                                    extractExtension(b.file.file.name),
+                                    Qt::CaseInsensitive)
+                   < 0;
+        case 4: // File Type
+            return static_cast<int>(a.file.file.kind) < static_cast<int>(b.file.file.kind);
+        case 5: // Device
+            return QString::compare(a.sourceUri, b.sourceUri, Qt::CaseInsensitive) < 0;
+        default: // Modification Time
+            return a.file.file.mtime < b.file.file.mtime;
+        }
+    };
+
+    QVector<GridEntry> sorted = gridEntries_;
+    std::stable_sort(sorted.begin(), sorted.end(), [&](const GridEntry &a, const GridEntry &b) {
+        return descending ? less(b, a) : less(a, b);
+    });
+
+    const bool prev = updatingGrid_;
+    updatingGrid_ = true;
+    gridEntries_ = sorted;
+    gridIndexByKey_.clear();
+    for (int i = 0; i < gridEntries_.size(); ++i) {
+        GridEntry &entry = gridEntries_[i];
+        if (!entry.item)
+            continue;
+        entry.item->setData(Qt::UserRole, i);
+        gridIndexByKey_.insert(gridKey(entry.sourceUri, entry.file.file.sourcePath()), i);
+    }
+    // Reorder items in the widget to match.
+    while (grid_->count() > 0)
+        grid_->takeItem(0);
+    for (GridEntry &entry : gridEntries_) {
+        if (entry.item)
+            grid_->addItem(entry.item);
+    }
+    updatingGrid_ = prev;
+}
+
+void MainWindow::setStatusMessage(const QString &message, int timeout)
+{
+    if (auto *bar = static_cast<RpdStatusBar *>(statusBar()))
+        bar->showMessage(message, timeout);
+}
+
+void MainWindow::updateSourceButtonLabel()
+{
+    if (!sourceButton_)
+        return;
+    QString label = tr("Select Source");
+    const QString path = core_.prefs().value(QStringLiteral("this_computer_path")).toString();
+    if (!thisComputerUri_.isEmpty() || sourcePanel_->thisComputerChecked()) {
+        if (!path.isEmpty()) {
+            const QFileInfo fi(path);
+            label = fi.fileName().isEmpty() ? path : fi.fileName();
+        }
+    } else {
+        for (const SourceEntry &source : sources_) {
+            if (source.checked && source.info.uri != thisComputerUri_) {
+                label = source.info.displayName;
+                break;
+            }
+        }
+    }
+    sourceButton_->setText(QStringLiteral(" ") + label);
+}
+
+void MainWindow::updateSelectionSummary()
+{
+    int checkedPhotos = 0;
+    int checkedVideos = 0;
+    int available = 0;
+    int hidden = 0;
+    qint64 photoBytes = 0;
+    qint64 videoBytes = 0;
+    for (const GridEntry &entry : gridEntries_) {
+        if (!entry.item)
+            continue;
+        if (entry.downloaded)
+            continue;
+        if (entry.item->isHidden()) {
+            hidden++;
+            continue;
+        }
+        available++;
+        if (entry.item->data(Qt::CheckStateRole).toInt() == Qt::Checked) {
+            if (entry.file.file.kind == FileKind::Video) {
+                checkedVideos++;
+                videoBytes += qMax<qint64>(0, entry.file.file.size);
+            } else {
+                checkedPhotos++;
+                photoBytes += qMax<qint64>(0, entry.file.file.size);
+            }
+        }
+    }
+    available += hidden;
+    const int checkedTotal = checkedPhotos + checkedVideos;
+    QString status = tr("%1 of %2 photos and videos marked for download")
+                         .arg(checkedTotal)
+                         .arg(available);
+    if (hidden > 0)
+        status += tr(" (%1 hidden)").arg(hidden);
+    if (selectionLabel_)
+        selectionLabel_->setText(status);
+    setStatusMessage(status);
+
+    if (sourcePanel_)
+        sourcePanel_->setMarkedStats(checkedPhotos, photoBytes, checkedVideos, videoBytes);
+    if (destinationPanel_)
+        destinationPanel_->setMarkedStats(checkedPhotos, photoBytes, checkedVideos, videoBytes);
+
+    if (downloadButton_) {
+        downloadButton_->setEnabled(!downloading_ && checkedTotal > 0);
+        if (checkedTotal > 0) {
+            const QString counts = formatFileTypeCounts(checkedPhotos, checkedVideos);
+            downloadButton_->setText(tr("Download %1").arg(counts));
+        } else {
+            downloadButton_->setText(tr("Download"));
+        }
+    }
 }
 
 QVector<MainWindow::DownloadTask> MainWindow::selectedTasks() const
@@ -872,9 +1302,16 @@ void MainWindow::setUiBusy(bool busy)
     backupPanel_->setEnabled(!busy);
     jobCodePanel_->setEnabled(!busy);
     grid_->setEnabled(!busy);
-    showNewOnly_->setEnabled(!busy);
+    if (showCombo_)
+        showCombo_->setEnabled(!busy);
+    if (photosCheck_)
+        photosCheck_->setEnabled(!busy);
+    if (videosCheck_)
+        videosCheck_->setEnabled(!busy);
     cancelButton_->setEnabled(busy);
     downloadButton_->setEnabled(!busy);
+    if (auto *cancelAct = findChild<QAction *>(QStringLiteral("cancelDownloadAct")))
+        cancelAct->setVisible(busy);
     updateSelectionSummary();
 }
 
@@ -911,7 +1348,7 @@ void MainWindow::startDownload()
     downloadTimer_.start();
     progressBar_->setValue(0);
     progressLabel_->setText(tr("Starting download..."));
-    statusBar()->showMessage(tr("Downloading %1 file(s)...").arg(progressByFile_.size()));
+    setStatusMessage(tr("Downloading %1 file(s)...").arg(progressByFile_.size()));
 
     const AppCore::Options opts = options_;
     QThread *thread = QThread::create([this, tasks, opts, cancelFlag, jobCode]() {
@@ -969,7 +1406,7 @@ void MainWindow::onDownloadProgress(const QString &uri, const QString &fileName,
         }
     }
     progressLabel_->setText(tr("Downloading %1%2").arg(fileName, etaText));
-    statusBar()->showMessage(tr("Downloading %1 (%2%)%3").arg(fileName).arg(percent).arg(etaText));
+    setStatusMessage(tr("Downloading %1 (%2%)%3").arg(fileName).arg(percent).arg(etaText));
 }
 
 void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const QString &error,
@@ -995,9 +1432,8 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
                 && it.value() < gridEntries_.size()) {
                 GridEntry &entry = gridEntries_[it.value()];
                 entry.downloaded = true;
-                entry.item->setCheckState(Qt::Unchecked);
-                entry.item->setForeground(successColor(this));
-                entry.item->setText(QStringLiteral("✓ ") + entry.file.file.name);
+                entry.item->setData(Qt::CheckStateRole, Qt::Unchecked);
+                entry.item->setData(Qt::UserRole + 10, true);
                 entry.item->setToolTip(entry.item->toolTip()
                                        + QLatin1Char('\n') + tr("Downloaded to %1").arg(r.finalPath));
             }
@@ -1009,7 +1445,7 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
             if (it != gridIndexByKey_.constEnd() && it.value() >= 0
                 && it.value() < gridEntries_.size()) {
                 GridEntry &entry = gridEntries_[it.value()];
-                entry.item->setForeground(dangerColor(this));
+                entry.item->setData(Qt::UserRole + 11, true);
                 entry.item->setToolTip(entry.item->toolTip()
                                        + QLatin1Char('\n') + tr("Failed: %1").arg(r.error));
             }
@@ -1037,7 +1473,7 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
     if (cancelled)
         summary = tr("Download cancelled. ") + summary;
     progressLabel_->setText(summary);
-    statusBar()->showMessage(summary);
+    setStatusMessage(summary);
     refreshPanelsFromPrefs();
     updateSelectionSummary();
     updateTimeline();
@@ -1090,7 +1526,7 @@ void MainWindow::appendLog(const QString &message)
     errorLog_.append(QStringLiteral("[%1] %2")
                          .arg(QDateTime::currentDateTime().toString(Qt::ISODate), message));
     if (!message.trimmed().isEmpty())
-        statusBar()->showMessage(message, 5000);
+        setStatusMessage(message, 5000);
     updateErrorIndicator();
 }
 
@@ -1099,8 +1535,9 @@ void MainWindow::updateErrorIndicator()
     if (!errorButton_)
         return;
     const int count = errorLog_.size();
-    errorButton_->setText(count > 0 ? tr("Errors: %1").arg(count) : tr("Errors: 0"));
+    errorButton_->setText(tr("Errors: %1").arg(count));
     errorButton_->setProperty("alert", count > 0);
+    errorButton_->setVisible(count > 0);
     errorButton_->style()->unpolish(errorButton_);
     errorButton_->style()->polish(errorButton_);
 }
@@ -1112,15 +1549,43 @@ void MainWindow::applyThemeFromPrefs()
         applyTheme(*app, mode);
     for (auto it = themeActions_.begin(); it != themeActions_.end(); ++it)
         it.value()->setChecked(it.key() == mode);
-    for (GridEntry &entry : gridEntries_) {
-        if (!entry.item)
-            continue;
-        if (entry.downloaded)
-            entry.item->setForeground(successColor(this));
-        else if (entry.file.previouslyDownloaded)
-            entry.item->setForeground(mutedColor(this));
-    }
+    applyThemeStyles();
     updateErrorIndicator();
+}
+
+void MainWindow::applyThemeStyles()
+{
+    if (downloadButton_)
+        rpd::polishDownloadButton(downloadButton_);
+    if (sourceButton_) {
+        sourceButton_->setIcon(rpd::icon(QStringLiteral(":/assets/icons/folder.svg"),
+                                          sourceButton_->iconSize(), this, false));
+        sourceButton_->setStyleSheet(sourceButtonStyle(sourceButton_));
+    }
+    if (menuButton_) {
+        menuButton_->setIcon(QIcon(rpd::iconPixmap(QStringLiteral(":/assets/icons/menu.svg"),
+                                                   menuButton_->iconSize(), this, false)));
+        menuButton_->setStyleSheet(menuButtonStyle(menuButton_));
+    }
+    if (grid_) {
+        const QColor bg = rpd::isDark(this) ? QColor(QStringLiteral("#2b2b2b"))
+                                            : QColor(QStringLiteral("#5d5b59"));
+        const QColor border = rpd::isDark(this) ? palette().color(QPalette::Midlight)
+                                                : palette().color(QPalette::Mid);
+        grid_->setStyleSheet(QStringLiteral(
+                                 "QListWidget#thumbnailView { background-color: %1; "
+                                 "border: 1px solid %2; }")
+                                 .arg(bg.name(), border.name()));
+    }
+    if (timelinePanel_)
+        timelinePanel_->applyTheme();
+    if (errorButton_) {
+        const QColor text = rpd::isDark(this) ? palette().color(QPalette::WindowText)
+                                              : palette().color(QPalette::WindowText);
+        errorButton_->setStyleSheet(QStringLiteral(
+            "QPushButton { border: none; background: transparent; padding: 1px 6px; color: %1; }")
+                                        .arg(text.name()));
+    }
 }
 
 void MainWindow::onDeviceSelected(const QString &uri)
@@ -1183,7 +1648,7 @@ void MainWindow::ejectSelectedDevice()
     const Result<QString> result = unmountOrEjectDevice(source->info);
     if (result.ok()) {
         appendLog(*result.value);
-        statusBar()->showMessage(*result.value, 5000);
+        setStatusMessage(*result.value, 5000);
         refreshDevices();
     } else {
         appendLog(result.error);
@@ -1356,7 +1821,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
 
     QSettings settings(QStringLiteral("Rapid Photo Downloader"),
                        QStringLiteral("Rapid Photo Downloader"));
-    settings.setValue(QStringLiteral("CppGui/mainWindowGeometry"), saveGeometry());
+    settings.setValue(QStringLiteral("CppGui/mainWindowGeometryV2"), saveGeometry());
     settings.sync();
     core_.prefs().sync();
     event->accept();

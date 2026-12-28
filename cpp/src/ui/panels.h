@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QGroupBox>
 #include <QHash>
 #include <QVector>
 #include <QWidget>
@@ -11,6 +10,7 @@
 
 class Preferences;
 class QVBoxLayout;
+class QHBoxLayout;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QCheckBox;
@@ -20,7 +20,15 @@ class QComboBox;
 class QLabel;
 class QSpinBox;
 class QTimeEdit;
-class QStackedWidget;
+class QListWidget;
+class QTreeWidget;
+class PanelView;
+class ToggleView;
+class ChevronCombo;
+class DeviceDisplayWidget;
+class DestinationFolderWidget;
+class StorageDisplayWidget;
+class FileSystemTree;
 
 class SourcePanel : public QWidget
 {
@@ -33,6 +41,8 @@ public:
     void setDeviceChecked(const QString &uri, bool checked);
     void setThisComputerPath(const QString &path);
     void setThisComputerChecked(bool checked);
+    void setDevicesAutoDetection(bool on);
+    void setMarkedStats(int photos, qint64 photoBytes, int videos, qint64 videoBytes);
     QString thisComputerPath() const;
     bool thisComputerChecked() const;
 
@@ -40,23 +50,32 @@ signals:
     void deviceToggled(const QString &uri, bool checked);
     void deviceSelected(const QString &uri);
     void thisComputerToggled(bool checked, const QString &path);
-
-private slots:
-    void onItemChanged(QTreeWidgetItem *item, int column);
-    void onBrowseThisComputer();
-    void onThisComputerPathEdited();
-    void onThisComputerCheckChanged(Qt::CheckState state);
+    void devicesAutoDetectionToggled(bool on);
 
 private:
-    QTreeWidget *tree_;
-    QHash<QString, QTreeWidgetItem *> items_;
-    QCheckBox *thisComputerCheck_;
-    QLineEdit *thisComputerPath_;
-    QPushButton *thisComputerBrowse_;
+    void updateThisComputerDisplay();
+    void onThisComputerSwitch(bool on);
+    void onThisComputerCardToggled(bool checked);
+    void onFileTreeFolderChosen(const QString &path);
+
+    ToggleView *devicesToggle_ = nullptr;
+    QWidget *deviceList_ = nullptr;
+    QVBoxLayout *deviceListLayout_ = nullptr;
+    QHash<QString, DeviceDisplayWidget *> deviceCards_;
+    QHash<QString, bool> deviceChecked_;
+    ToggleView *thisComputerToggle_ = nullptr;
+    DeviceDisplayWidget *thisComputerCard_ = nullptr;
+    FileSystemTree *fileTree_ = nullptr;
+    QString thisComputerPath_;
+    bool thisComputerChecked_ = false;
     bool updating_ = false;
+    int markedPhotos_ = 0;
+    qint64 markedPhotoBytes_ = 0;
+    int markedVideos_ = 0;
+    qint64 markedVideoBytes_ = 0;
 };
 
-class DestinationPanel : public QGroupBox
+class DestinationPanel : public QWidget
 {
     Q_OBJECT
 public:
@@ -64,6 +83,7 @@ public:
     void refreshFromPrefs();
     void setSubfolderPreview(const QStringList &photoSubfolders,
                              const QStringList &videoSubfolders);
+    void setMarkedStats(int photos, qint64 photoBytes, int videos, qint64 videoBytes);
 
 signals:
     void preferencesChanged();
@@ -71,19 +91,25 @@ signals:
 private slots:
     void browsePhoto();
     void browseVideo();
-    void commit();
+    void editPhotoSubfolder();
+    void editVideoSubfolder();
 
 private:
+    void commitFolders();
+    void updateStorage();
+    void setFolder(Preferences &prefs, bool video, const QString &dir);
+
     Preferences &prefs_;
-    QLineEdit *photoPath_;
-    QLineEdit *videoPath_;
-    QLabel *photoSpace_;
-    QLabel *videoSpace_;
-    QLabel *photoPreview_;
-    QLabel *videoPreview_;
-    QPushButton *photoBrowse_;
-    QPushButton *videoBrowse_;
-    void updateSpace();
+    PanelView *storagePanel_ = nullptr;
+    StorageDisplayWidget *storageDisplay_ = nullptr;
+    DestinationFolderWidget *photoWidget_ = nullptr;
+    DestinationFolderWidget *videoWidget_ = nullptr;
+    QStringList photoPreview_;
+    QStringList videoPreview_;
+    int markedPhotos_ = 0;
+    qint64 markedPhotoBytes_ = 0;
+    int markedVideos_ = 0;
+    qint64 markedVideoBytes_ = 0;
 };
 
 class RenamePanel : public QWidget
@@ -99,10 +125,7 @@ signals:
 private:
     struct Section {
         FileKind kind;
-        QComboBox *subfolderPreset = nullptr;
         QComboBox *renamePreset = nullptr;
-        QPushButton *editSubfolder = nullptr;
-        QPushButton *editFilename = nullptr;
         QComboBox *extensionCase = nullptr;
         QLabel *example = nullptr;
     };
@@ -110,24 +133,21 @@ private:
     Preferences &prefs_;
     Section photo_;
     Section video_;
-    QTimeEdit *dayStart_;
-    QSpinBox *downloadsToday_;
-    QSpinBox *storedNumber_;
-    QCheckBox *syncRawJpg_;
-    QCheckBox *stripCharacters_;
+    QTimeEdit *dayStart_ = nullptr;
+    QSpinBox *downloadsToday_ = nullptr;
+    QSpinBox *storedNumber_ = nullptr;
+    QCheckBox *syncRawJpg_ = nullptr;
+    QCheckBox *stripCharacters_ = nullptr;
     bool updating_ = false;
 
-    void buildSection(QWidget *parent, QVBoxLayout *layout, Section &section,
-                      const QString &title);
-    void rebuildPresetCombos(Section &section);
-    void onSubfolderPresetChanged(Section &section, int index);
+    void buildSection(Section &section, const QString &title);
+    void rebuildPresetCombo(Section &section);
     void onRenamePresetChanged(Section &section, int index);
-    void editPrefList(Section &section, bool subfolder);
     void updateExample(Section &section);
     void commitOptions();
 };
 
-class BackupPanel : public QGroupBox
+class BackupPanel : public QWidget
 {
     Q_OBJECT
 public:
@@ -137,41 +157,47 @@ public:
 signals:
     void preferencesChanged();
 
-private slots:
-    void browsePhoto();
-    void browseVideo();
-    void commit();
-
 private:
     Preferences &prefs_;
-    QCheckBox *backupFiles_;
-    QCheckBox *autoDetect_;
-    QLineEdit *photoLocation_;
-    QLineEdit *videoLocation_;
-    QPushButton *photoBrowse_;
-    QPushButton *videoBrowse_;
-    QLineEdit *photoIdentifier_;
-    QLineEdit *videoIdentifier_;
-    QCheckBox *overwriteDuplicates_;
+    QCheckBox *backupFiles_ = nullptr;
+    QCheckBox *autoDetect_ = nullptr;
+    QLineEdit *photoLocation_ = nullptr;
+    QLineEdit *videoLocation_ = nullptr;
+    QLineEdit *photoIdentifier_ = nullptr;
+    QLineEdit *videoIdentifier_ = nullptr;
+    QCheckBox *overwriteDuplicates_ = nullptr;
     bool updating_ = false;
+    void commit();
+    void browsePhoto();
+    void browseVideo();
+    void updateSpaceText();
+    QLabel *spaceLabel_ = nullptr;
 };
 
-class JobCodePanel : public QGroupBox
+class JobCodePanel : public QWidget
 {
     Q_OBJECT
 public:
     explicit JobCodePanel(Preferences &prefs, QWidget *parent = nullptr);
     void refreshFromPrefs();
     QString currentJobCode() const;
+    void setFileSelectionAvailable(bool selected);
 
 signals:
     void jobCodeChanged(const QString &jobCode);
 
-private slots:
-    void commit();
-
 private:
     Preferences &prefs_;
-    QComboBox *combo_;
+    QListWidget *list_ = nullptr;
+    ChevronCombo *sortCombo_ = nullptr;
+    ChevronCombo *orderCombo_ = nullptr;
+    QPushButton *applyButton_ = nullptr;
     bool updating_ = false;
+    bool fileSelected_ = false;
+
+    void rebuildList(const QString &select = QString());
+    void newJobCode();
+    void applyJobCode();
+    void removeJobCode();
+    void removeAllJobCodes();
 };

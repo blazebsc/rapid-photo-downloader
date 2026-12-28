@@ -1,0 +1,31 @@
+<RCC>
+  <qresource prefix="/">
+    <file>assets/icons/camera.svg</file>
+    <file>assets/icons/chevron-down.svg</file>
+    <file>assets/icons/computer.svg</file>
+    <file>assets/icons/desktop.svg</file>
+    <file>assets/icons/down.svg</file>
+    <file>assets/icons/drive-harddisk.svg</file>
+    <file>assets/icons/drive-removable-media.svg</file>
+    <file>assets/icons/error.svg</file>
+    <file>assets/icons/eye.svg</file>
+    <file>assets/icons/folder-filled.svg</file>
+    <file>assets/icons/folder.svg</file>
+    <file>assets/icons/hidden.svg</file>
+    <file>assets/icons/home.svg</file>
+    <file>assets/icons/menu.svg</file>
+    <file>assets/icons/pictures-folder.svg</file>
+    <file>assets/icons/settings.svg</file>
+    <file>assets/icons/smartphone.svg</file>
+    <file>assets/icons/sync.svg</file>
+    <file>assets/icons/up.svg</file>
+    <file>assets/icons/videos-folder.svg</file>
+    <file>assets/thumbnail/audio.svg</file>
+    <file>assets/thumbnail/downloaded.svg</file>
+    <file>assets/thumbnail/downloaded-with-error.svg</file>
+    <file>assets/thumbnail/downloaded-with-warning.svg</file>
+    <file>assets/thumbnail/download-pending.svg</file>
+    <file>assets/thumbnail/photo.svg</file>
+    <file>assets/thumbnail/video.svg</file>
+  </qresource>
+</RCC>

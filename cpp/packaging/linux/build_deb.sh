@@ -26,7 +26,7 @@ Section: graphics
 Priority: optional
 Architecture: amd64
 Maintainer: Damon Lynch <damonlynch@gmail.com>
-Depends: libqt6core6, libqt6gui6, libqt6widgets6, libqt6sql6, libqt6multimedia6, libqt6network6, libexiv2-27 | libexiv2-28, libmediainfo0v5, libheif1, libraw23 | libraw20, libgphoto2-6, libimage-exiftool-perl
+Depends: libqt6core6, libqt6gui6, libqt6widgets6, libqt6sql6, libqt6multimedia6, libqt6network6, libqt6svg6, libexiv2-27 | libexiv2-28, libmediainfo0v5, libheif1, libraw23 | libraw20, libgphoto2-6, libimage-exiftool-perl
 Description: Downloads, renames and backs up photos and videos
  Rapid Photo Downloader downloads, renames and backs up photos and videos from
  cameras, phones, memory cards and other devices. This is the C++/Qt6 port.
