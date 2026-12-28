@@ -2,10 +2,12 @@
 
 #include <QHash>
 #include <QVector>
+#include <optional>
 #include <QWidget>
 #include <Qt>
 
 #include "core/devicesource.h"
+#include "core/namegenerator.h"
 #include "core/namepresets.h"
 
 class Preferences;
@@ -96,6 +98,7 @@ public:
     void refreshFromPrefs();
     void setSubfolderPreview(const QStringList &photoSubfolders,
                              const QStringList &videoSubfolders);
+    void setSample(FileKind kind, const NameGenerator::Input &input);
     void setMarkedStats(int photos, qint64 photoBytes, int videos, qint64 videoBytes);
     void setShowSystemFolders(bool on);
 
@@ -123,6 +126,8 @@ private:
     DestinationFolderWidget *videoWidget_ = nullptr;
     QStringList photoPreview_;
     QStringList videoPreview_;
+    std::optional<NameGenerator::Input> photoSample_;
+    std::optional<NameGenerator::Input> videoSample_;
     int markedPhotos_ = 0;
     qint64 markedPhotoBytes_ = 0;
     int markedVideos_ = 0;
@@ -135,6 +140,7 @@ class RenamePanel : public QWidget
 public:
     explicit RenamePanel(Preferences &prefs, QWidget *parent = nullptr);
     void refreshFromPrefs();
+    void setSample(FileKind kind, const NameGenerator::Input &input);
 
 signals:
     void preferencesChanged();
@@ -145,6 +151,7 @@ private:
         QComboBox *renamePreset = nullptr;
         QComboBox *extensionCase = nullptr;
         QLabel *example = nullptr;
+        std::optional<NameGenerator::Input> sample;
     };
 
     Preferences &prefs_;

@@ -207,11 +207,13 @@ bool runComponentDialog(QWidget *parent, NameTarget target, const bool isNew,
 } // namespace
 
 NameEditorDialog::NameEditorDialog(const QStringList &prefList, NameTarget target, QWidget *parent,
-                                   Preferences *prefs)
+                                   Preferences *prefs,
+                                   std::optional<NameGenerator::Input> sample)
     : QDialog(parent)
     , prefs_(prefList)
     , target_(target)
     , settings_(prefs)
+    , sample_(std::move(sample))
 {
     setWindowTitle(isSubfolderTarget(target) ? tr("Edit Subfolder Generation")
                                              : tr("Edit Filename Generation"));
@@ -314,25 +316,41 @@ void NameEditorDialog::refreshList()
 void NameEditorDialog::updatePreview()
 {
     NameGenerator generator(prefs_, target_, false);
-    NameGenerator::Input in;
     const bool video = isVideoTarget(target_);
-    in.originalName = video ? QStringLiteral("MVI_1234.MP4") : QStringLiteral("IMG_1234.CR2");
-    in.metadata.dateTime = QDateTime::currentDateTime();
-    in.metadata.cameraModel = QStringLiteral("Canon EOS 5D Mark II");
-    in.metadata.cameraMake = QStringLiteral("Canon");
-    in.metadata.iso = QStringLiteral("100");
-    in.metadata.aperture = 2.8;
-    in.metadata.exposureTime = {1, 4000, true};
-    in.metadata.focalLength = 50.0;
-    in.metadata.width = QStringLiteral("1920");
-    in.metadata.height = QStringLiteral("1080");
-    in.modificationTime = QDateTime::currentDateTime();
-    in.creationTime = in.modificationTime;
-    in.downloadStartTime = in.modificationTime;
-    in.sequences = {1, 0, 1, 1};
+    NameGenerator::Input in;
+    if (sample_.has_value()) {
+        in = *sample_;
+    } else {
+        in.originalName = video ? QStringLiteral("MVI_1234.MP4") : QStringLiteral("IMG_1234.CR2");
+        in.metadata.dateTime = QDateTime::currentDateTime();
+        in.metadata.cameraModel = QStringLiteral("Canon EOS 5D Mark II");
+        in.metadata.cameraMake = QStringLiteral("Canon");
+        in.metadata.iso = QStringLiteral("100");
+        in.metadata.aperture = 2.8;
+        in.metadata.exposureTime = {1, 4000, true};
+        in.metadata.focalLength = 50.0;
+        in.metadata.width = QStringLiteral("1920");
+        in.metadata.height = QStringLiteral("1080");
+        in.modificationTime = QDateTime::currentDateTime();
+        in.creationTime = in.modificationTime;
+        in.downloadStartTime = in.modificationTime;
+    }
     in.jobCode = QStringLiteral("Job Code");
     in.extensionCase = NamePrefs::Lowercase;
     in.stripCharacters = true;
+    in.sequences = {1, 0, 1, 1};
+    if (settings_) {
+        if (in.originalName.isEmpty())
+            in.originalName = video ? QStringLiteral("MVI_1234.MP4") : QStringLiteral("IMG_1234.CR2");
+        in.jobCode = settings_->mostRecentJobCode();
+        if (in.jobCode.isEmpty())
+            in.jobCode = QStringLiteral("Job Code");
+        in.extensionCase = video ? settings_->videoExtension() : settings_->photoExtension();
+        in.stripCharacters = settings_->stripCharacters();
+        DownloadsTodayTracker tracker = settings_->downloadsTodayTracker();
+        in.sequences.downloadsToday = qMax(0, tracker.getOrResetDownloadsToday()) + 1;
+        in.sequences.storedSequenceNo = settings_->storedSequenceNo() + 1;
+    }
     GenerationProblem problem;
     const QString example = generator.generate(in, &problem);
     const QString shown = example.isEmpty() ? tr("(empty — will fail)") : example;

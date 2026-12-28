@@ -146,6 +146,64 @@ QString menuButtonStyle(const QWidget *widget)
         .arg(hover.name());
 }
 
+NameGenerator::Input sampleInputFromScan(const ScannedFile &sf, const Preferences &prefs)
+{
+    NameGenerator::Input in;
+    const bool video = sf.file.kind == FileKind::Video;
+    in.originalName = sf.file.name;
+    in.metadata = sf.metadata;
+    const bool hasMetadata = sf.metadata.dateTime.has_value()
+                             || !sf.metadata.cameraMake.isEmpty()
+                             || !sf.metadata.cameraModel.isEmpty()
+                             || !sf.metadata.iso.isEmpty()
+                             || sf.metadata.aperture.has_value()
+                             || !sf.metadata.width.isEmpty();
+    if (!hasMetadata) {
+        // Remote scans skip full metadata extraction; keep representative metadata rather
+        // than showing empty components in the sample filename.
+        NameGenerator::Input fallback;
+        fallback.originalName = in.originalName;
+        fallback.metadata.dateTime = sf.dateTime.isValid() ? sf.dateTime
+                                                           : QDateTime::currentDateTime();
+        fallback.metadata.cameraModel = QStringLiteral("Canon EOS 5D Mark II");
+        fallback.metadata.cameraMake = QStringLiteral("Canon");
+        fallback.metadata.iso = QStringLiteral("100");
+        fallback.metadata.aperture = 2.8;
+        fallback.metadata.exposureTime = {1, 4000, true};
+        fallback.metadata.focalLength = 50.0;
+        fallback.metadata.width = QStringLiteral("1920");
+        fallback.metadata.height = QStringLiteral("1080");
+        fallback.modificationTime = sf.file.mtime.isValid() ? sf.file.mtime.toLocalTime()
+                                                            : QDateTime::currentDateTime();
+        fallback.creationTime = fallback.modificationTime;
+        fallback.downloadStartTime = QDateTime::currentDateTime();
+        fallback.jobCode = prefs.mostRecentJobCode();
+        fallback.extensionCase = video ? prefs.videoExtension() : prefs.photoExtension();
+        fallback.stripCharacters = prefs.stripCharacters();
+        DownloadsTodayTracker tracker = prefs.downloadsTodayTracker();
+        fallback.sequences.sessionSequenceNo = 1;
+        fallback.sequences.sequenceLetter = 0;
+        fallback.sequences.downloadsToday = qMax(0, tracker.getOrResetDownloadsToday()) + 1;
+        fallback.sequences.storedSequenceNo = prefs.storedSequenceNo() + 1;
+        return fallback;
+    }
+    if (!in.metadata.dateTime.has_value() && sf.dateTime.isValid())
+        in.metadata.dateTime = sf.dateTime;
+    in.modificationTime = sf.file.mtime.isValid() ? sf.file.mtime.toLocalTime()
+                                                  : QDateTime::currentDateTime();
+    in.creationTime = in.modificationTime;
+    in.downloadStartTime = QDateTime::currentDateTime();
+    in.jobCode = prefs.mostRecentJobCode();
+    in.extensionCase = video ? prefs.videoExtension() : prefs.photoExtension();
+    in.stripCharacters = prefs.stripCharacters();
+    DownloadsTodayTracker tracker = prefs.downloadsTodayTracker();
+    in.sequences.sessionSequenceNo = 1;
+    in.sequences.sequenceLetter = 0;
+    in.sequences.downloadsToday = qMax(0, tracker.getOrResetDownloadsToday()) + 1;
+    in.sequences.storedSequenceNo = prefs.storedSequenceNo() + 1;
+    return in;
+}
+
 QString joinDeviceNames(const QStringList &names)
 {
     if (names.isEmpty())
@@ -1148,6 +1206,34 @@ void MainWindow::onScanFinished(const QString &uri, const ScanResult &result)
 void MainWindow::addGridEntriesForSource(const QString &uri, const ScanResult &scan)
 {
     removeGridEntriesForSource(uri);
+
+    // Mirror rapid.py scanFilesReceived(): use real scanned files for rename/subfolder examples.
+    const ScannedFile *photoSample = nullptr;
+    const ScannedFile *videoSample = nullptr;
+    for (const ScannedFile &sf : scan.files) {
+        if (sf.file.kind == FileKind::Video) {
+            if (!videoSample)
+                videoSample = &sf;
+        } else if (!photoSample) {
+            photoSample = &sf;
+        }
+        if (photoSample && videoSample)
+            break;
+    }
+    if (photoSample) {
+        const NameGenerator::Input sample = sampleInputFromScan(*photoSample, core_.prefs());
+        if (renamePanel_)
+            renamePanel_->setSample(FileKind::Photo, sample);
+        if (destinationPanel_)
+            destinationPanel_->setSample(FileKind::Photo, sample);
+    }
+    if (videoSample) {
+        const NameGenerator::Input sample = sampleInputFromScan(*videoSample, core_.prefs());
+        if (renamePanel_)
+            renamePanel_->setSample(FileKind::Video, sample);
+        if (destinationPanel_)
+            destinationPanel_->setSample(FileKind::Video, sample);
+    }
 
     updatingGrid_ = true;
     QVector<ThumbJob> jobs;

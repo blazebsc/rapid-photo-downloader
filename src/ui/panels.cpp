@@ -1839,9 +1839,18 @@ void DestinationPanel::commitFolders()
     emit preferencesChanged();
 }
 
+void DestinationPanel::setSample(FileKind kind, const NameGenerator::Input &input)
+{
+    if (kind == FileKind::Video)
+        videoSample_ = input;
+    else
+        photoSample_ = input;
+}
+
 void DestinationPanel::editPhotoSubfolder()
 {
-    NameEditorDialog dialog(prefs_.photoSubfolder(), NameTarget::PhotoSubfolder, this, &prefs_);
+    NameEditorDialog dialog(prefs_.photoSubfolder(), NameTarget::PhotoSubfolder, this, &prefs_,
+                            photoSample_);
     if (dialog.exec() != QDialog::Accepted)
         return;
     prefs_.setValue(QStringLiteral("photo_subfolder"), dialog.prefList());
@@ -1851,7 +1860,8 @@ void DestinationPanel::editPhotoSubfolder()
 
 void DestinationPanel::editVideoSubfolder()
 {
-    NameEditorDialog dialog(prefs_.videoSubfolder(), NameTarget::VideoSubfolder, this, &prefs_);
+    NameEditorDialog dialog(prefs_.videoSubfolder(), NameTarget::VideoSubfolder, this, &prefs_,
+                            videoSample_);
     if (dialog.exec() != QDialog::Accepted)
         return;
     prefs_.setValue(QStringLiteral("video_subfolder"), dialog.prefList());
@@ -2011,7 +2021,7 @@ void RenamePanel::onRenamePresetChanged(Section &section, int index)
                                                                 : prefs_.photoRename();
         const NameTarget target = section.kind == FileKind::Video ? NameTarget::VideoFile
                                                                   : NameTarget::PhotoFile;
-        NameEditorDialog dialog(key, target, this, &prefs_);
+        NameEditorDialog dialog(key, target, this, &prefs_, section.sample);
         if (dialog.exec() == QDialog::Accepted) {
             prefs_.setValue(section.kind == FileKind::Video
                                 ? QStringLiteral("video_rename")
@@ -2034,16 +2044,30 @@ void RenamePanel::onRenamePresetChanged(Section &section, int index)
     emit preferencesChanged();
 }
 
+void RenamePanel::setSample(FileKind kind, const NameGenerator::Input &input)
+{
+    Section &section = kind == FileKind::Video ? video_ : photo_;
+    section.sample = input;
+    updateExample(section);
+}
+
 void RenamePanel::updateExample(Section &section)
 {
     const bool video = section.kind == FileKind::Video;
     const QStringList namePrefs = video ? prefs_.videoRename() : prefs_.photoRename();
-    NameGenerator::Input in = exampleInput(section.kind);
+    NameGenerator::Input in = section.sample.value_or(exampleInput(section.kind));
     in.extensionCase = section.extensionCase->currentText();
     in.stripCharacters = prefs_.stripCharacters();
     in.jobCode = prefs_.mostRecentJobCode();
     if (in.jobCode.isEmpty())
         in.jobCode = tr("Job Code");
+    if (downloadsToday_ && storedNumber_) {
+        DownloadsTodayTracker tracker = prefs_.downloadsTodayTracker();
+        in.sequences.sessionSequenceNo = 1;
+        in.sequences.sequenceLetter = 0;
+        in.sequences.downloadsToday = qMax(0, tracker.getOrResetDownloadsToday()) + 1;
+        in.sequences.storedSequenceNo = qMax(0, storedNumber_->value());
+    }
     NameGenerator generator(namePrefs,
                             video ? NameTarget::VideoFile : NameTarget::PhotoFile);
     GenerationProblem problem;
