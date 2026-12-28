@@ -148,5 +148,7 @@ public:
                           const QVector<QStringList> &prefLists);
 
 private:
+    void migrateLegacyKeys();
+
     std::unique_ptr<QSettings> settings_;
 };

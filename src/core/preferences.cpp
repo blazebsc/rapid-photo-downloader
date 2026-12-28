@@ -299,11 +299,37 @@ Preferences::Preferences()
     : settings_(std::make_unique<QSettings>(QStringLiteral("Rapid Photo Downloader"),
                                             QStringLiteral("Rapid Photo Downloader")))
 {
+    migrateLegacyKeys();
+}
+
+void Preferences::migrateLegacyKeys()
+{
+    // Port of the relevant upgrade_prefs() key transfers in preferences.py.
+    QSettings &s = *settings_;
+    s.beginGroup(QStringLiteral("Display"));
+    if (s.contains(QStringLiteral("warn_no_libmediainfo"))
+        && !s.contains(QStringLiteral("warn_broken_or_missing_libraries"))) {
+        const bool value = s.value(QStringLiteral("warn_no_libmediainfo"), true).toBool();
+        s.remove(QStringLiteral("warn_no_libmediainfo"));
+        s.setValue(QStringLiteral("warn_broken_or_missing_libraries"), value);
+    }
+    s.endGroup();
+
+    s.beginGroup(QStringLiteral("Device"));
+    if (s.contains(QStringLiteral("device_without_dcim_autodetection"))
+        && !s.contains(QStringLiteral("scan_specific_folders"))) {
+        const bool oldValue =
+            s.value(QStringLiteral("device_without_dcim_autodetection"), true).toBool();
+        s.remove(QStringLiteral("device_without_dcim_autodetection"));
+        s.setValue(QStringLiteral("scan_specific_folders"), !oldValue);
+    }
+    s.endGroup();
 }
 
 Preferences::Preferences(const QString &iniFilePath)
     : settings_(std::make_unique<QSettings>(iniFilePath, QSettings::IniFormat))
 {
+    migrateLegacyKeys();
 }
 
 Preferences::~Preferences() = default;

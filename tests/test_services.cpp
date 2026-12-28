@@ -252,6 +252,31 @@ bool testPreferences()
     Preferences prefs2(ini);
     CHECK(prefs2.downloadsTodayTracker().value == 7);
     CHECK(prefs2.downloadsTodayTracker().date == QStringLiteral("2026-01-02"));
+
+    // Legacy preference key migration.
+    const QString legacyIni = tmp.path() + QStringLiteral("/legacy.ini");
+    {
+        QSettings legacy(legacyIni, QSettings::IniFormat);
+        legacy.beginGroup(QStringLiteral("Display"));
+        legacy.setValue(QStringLiteral("warn_no_libmediainfo"), false);
+        legacy.endGroup();
+        legacy.beginGroup(QStringLiteral("Device"));
+        legacy.setValue(QStringLiteral("device_without_dcim_autodetection"), true);
+        legacy.endGroup();
+        legacy.sync();
+    }
+    {
+        Preferences migrated(legacyIni);
+        CHECK(!migrated.value(QStringLiteral("warn_broken_or_missing_libraries")).toBool());
+        CHECK(!migrated.value(QStringLiteral("scan_specific_folders")).toBool());
+        QSettings legacy(legacyIni, QSettings::IniFormat);
+        legacy.beginGroup(QStringLiteral("Display"));
+        CHECK(!legacy.contains(QStringLiteral("warn_no_libmediainfo")));
+        legacy.endGroup();
+        legacy.beginGroup(QStringLiteral("Device"));
+        CHECK(!legacy.contains(QStringLiteral("device_without_dcim_autodetection")));
+        legacy.endGroup();
+    }
     return true;
 }
 
