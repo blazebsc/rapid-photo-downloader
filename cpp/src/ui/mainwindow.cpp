@@ -90,7 +90,7 @@ QString formatSize(qint64 bytes)
 
 QString sourceButtonStyle(const QWidget *widget)
 {
-    const QPalette pal = widget->palette();
+    const QPalette pal = QApplication::palette();
     const QColor window = pal.color(QPalette::Window);
     const QColor hover = rpd::isDark(widget) ? pal.color(QPalette::Highlight)
                                              : window.darker(110);
@@ -125,7 +125,7 @@ QString sourceButtonStyle(const QWidget *widget)
 
 QString menuButtonStyle(const QWidget *widget)
 {
-    const QPalette pal = widget->palette();
+    const QPalette pal = QApplication::palette();
     const QColor hover = rpd::isDark(widget) ? pal.color(QPalette::Highlight)
                                              : pal.color(QPalette::Window).darker(110);
     return QStringLiteral(R"(
@@ -1834,20 +1834,33 @@ void MainWindow::applyThemeStyles()
         menuButton_->setStyleSheet(menuButtonStyle(menuButton_));
     }
     if (grid_) {
+        const QPalette appPal = QApplication::palette();
         const QColor bg = rpd::isDark(this) ? QColor(QStringLiteral("#2b2b2b"))
                                             : QColor(QStringLiteral("#5d5b59"));
-        const QColor border = rpd::isDark(this) ? palette().color(QPalette::Midlight)
-                                                : palette().color(QPalette::Mid);
+        const QColor border = rpd::isDark(this) ? appPal.color(QPalette::Midlight)
+                                                : appPal.color(QPalette::Mid);
         grid_->setStyleSheet(QStringLiteral(
                                  "QListWidget#thumbnailView { background-color: %1; "
                                  "border: 1px solid %2; }")
                                  .arg(bg.name(), border.name()));
     }
+    if (photosCheck_ && videosCheck_) {
+        const QString checkStyle =
+            QStringLiteral("QCheckBox { border: none; outline: none; spacing: %1px; }")
+                .arg(qMax(1, 6 / 2));
+        photosCheck_->setStyleSheet(QString());
+        videosCheck_->setStyleSheet(QString());
+        photosCheck_->setStyleSheet(checkStyle);
+        videosCheck_->setStyleSheet(checkStyle);
+    }
     if (timelinePanel_)
         timelinePanel_->applyTheme();
+    if (sourcePanel_)
+        sourcePanel_->applyTheme();
+    if (grid_)
+        grid_->viewport()->update();
     if (errorButton_) {
-        const QColor text = rpd::isDark(this) ? palette().color(QPalette::WindowText)
-                                              : palette().color(QPalette::WindowText);
+        const QColor text = QApplication::palette().color(QPalette::WindowText);
         errorButton_->setStyleSheet(QStringLiteral(
             "QPushButton { border: none; background: transparent; padding: 1px 6px; color: %1; }")
                                         .arg(text.name()));

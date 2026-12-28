@@ -22,6 +22,11 @@ namespace rpd {
 
 bool isDark(const QWidget *widget)
 {
+    if (const auto *app = qobject_cast<QApplication *>(QCoreApplication::instance())) {
+        const QVariant mode = app->property("rpdThemeDark");
+        if (mode.isValid())
+            return mode.toBool();
+    }
     const QPalette pal = widget ? widget->palette() : QApplication::palette();
     return pal.color(QPalette::WindowText).value() > pal.color(QPalette::Window).value();
 }
@@ -62,8 +67,8 @@ QPixmap tintedPixmap(const QString &resource, const QSize &size, const QColor &c
 QPixmap iconPixmap(const QString &resource, const QSize &size, const QWidget *widget, bool soften)
 {
     if (isDark(widget)) {
-        const QPalette pal = widget ? widget->palette() : QApplication::palette();
-        return tintedPixmap(resource, size, pal.color(QPalette::WindowText));
+        return tintedPixmap(resource, size,
+                            QApplication::palette().color(QPalette::WindowText));
     }
     if (soften)
         return tintedPixmap(resource, size, headerBackground(widget));
@@ -77,7 +82,7 @@ QIcon icon(const QString &resource, const QSize &size, const QWidget *widget, bo
 
 QString downloadButtonStyle(const QWidget *widget)
 {
-    const QPalette palette = widget ? widget->palette() : QApplication::palette();
+    const QPalette palette = QApplication::palette();
     const QFontMetrics fm(QApplication::font());
     int fontHeight = fm.tightBoundingRect(QStringLiteral("Download 8 Photos and 10 Videos")).height();
     if (fontHeight < 8)

@@ -2,9 +2,12 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QPainter>
 #include <QPalette>
+#include <QProxyStyle>
 #include <QStyleFactory>
 #include <QStyleHints>
+#include <QStyleOptionButton>
 
 namespace {
 
@@ -78,6 +81,46 @@ QPalette systemBasePalette(const QApplication &app)
     return app.palette();
 }
 
+
+// Mirrors raphodo/ui/darkfusion.py: keep Fusion checkboxes visible in dark mode.
+class DarkModeQuirkCheckBoxStyle : public QProxyStyle
+{
+public:
+    explicit DarkModeQuirkCheckBoxStyle(QStyle *style)
+        : QProxyStyle(style)
+    {
+    }
+
+    void drawPrimitive(PrimitiveElement element, const QStyleOption *option,
+                       QPainter *painter, const QWidget *widget = nullptr) const override
+    {
+        if (element == PE_IndicatorCheckBox && option) {
+            QStyleOptionButton opt;
+            if (const auto *button = qstyleoption_cast<const QStyleOptionButton *>(option)) {
+                opt = *button;
+            } else {
+                opt.rect = option->rect;
+                opt.state = option->state;
+                opt.palette = option->palette;
+                opt.direction = option->direction;
+                opt.fontMetrics = option->fontMetrics;
+                opt.styleObject = option->styleObject;
+            }
+            const QColor highlight = opt.palette.color(QPalette::Highlight);
+            if (opt.state & State_On) {
+                opt.palette.setColor(QPalette::Base, highlight.darker(262));
+                opt.palette.setColor(QPalette::Window, highlight);
+            } else {
+                opt.palette.setColor(QPalette::Base, opt.palette.color(QPalette::Button));
+                opt.palette.setColor(QPalette::Window, opt.palette.color(QPalette::Light));
+            }
+            QProxyStyle::drawPrimitive(element, &opt, painter, widget);
+            return;
+        }
+        QProxyStyle::drawPrimitive(element, option, painter, widget);
+    }
+};
+
 } // namespace
 
 QStringList themeModes()
@@ -116,7 +159,12 @@ void applyTheme(QApplication &app, const QString &mode)
     const QString normalized = themeModes().contains(mode) ? mode : QStringLiteral("system");
     const bool dark = isDarkTheme(normalized);
 
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    app.setProperty("rpdThemeDark", dark);
+    QStyle *fusion = QStyleFactory::create(QStringLiteral("Fusion"));
+    if (dark)
+        app.setStyle(new DarkModeQuirkCheckBoxStyle(fusion));
+    else
+        app.setStyle(fusion);
     app.setPalette(dark ? darkPalette() : lightPalette());
     app.setStyleSheet(QString());
     app.setProperty("rpdThemeMode", normalized);

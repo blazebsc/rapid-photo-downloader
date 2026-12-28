@@ -47,6 +47,7 @@ public:
     void setDevicesAutoDetection(bool on);
     void setDeviceBusy(const QString &uri, bool busy);
     void setMarkedStats(int photos, qint64 photoBytes, int videos, qint64 videoBytes);
+    void applyTheme();
     QString thisComputerPath() const;
     bool thisComputerChecked() const;
 

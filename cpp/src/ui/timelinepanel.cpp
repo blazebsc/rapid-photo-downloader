@@ -52,6 +52,9 @@ protected:
     {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
+        const QPalette pal = palette();
+        const bool dark = rpd::isDark(this);
+        const QColor highlight = pal.color(QPalette::Highlight);
         const int span = maximum() - minimum();
         const double frac = span > 0 ? static_cast<double>(value() - minimum()) / span : 0.0;
         const double handleW = 14.0;
@@ -61,17 +64,20 @@ protected:
         groovePath.addRoundedRect(groove, radius, radius);
         p.setClipPath(groovePath);
         QLinearGradient grayGrad(0, groove.top(), 0, groove.bottom());
-        grayGrad.setColorAt(0.0, QColor(210, 210, 210));
-        grayGrad.setColorAt(1.0, QColor(224, 224, 224));
+        grayGrad.setColorAt(0.0, dark ? pal.color(QPalette::Window).lighter(118)
+                                      : QColor(210, 210, 210));
+        grayGrad.setColorAt(1.0, dark ? pal.color(QPalette::Window).lighter(106)
+                                      : QColor(224, 224, 224));
         p.fillRect(groove, grayGrad);
         const double center = handleW / 2.0 + frac * (width() - handleW);
         QLinearGradient blueGrad(0, groove.top(), 0, groove.bottom());
-        blueGrad.setColorAt(0.0, QColor(77, 166, 221));
-        blueGrad.setColorAt(1.0, QColor(82, 177, 238));
+        blueGrad.setColorAt(0.0, highlight.lighter(125));
+        blueGrad.setColorAt(1.0, highlight.lighter(140));
         p.fillRect(QRectF(0.0, groove.top(), qMax(0.0, center), groove.height()), blueGrad);
         p.setClipping(false);
         p.setBrush(Qt::NoBrush);
-        p.setPen(QColor(171, 171, 171));
+        p.setPen(dark ? pal.color(QPalette::Midlight).lighter(135)
+                      : QColor(171, 171, 171));
         p.drawRoundedRect(groove, radius, radius);
         QPainterPath leftPath;
         leftPath.addRoundedRect(groove, radius, radius);
@@ -79,12 +85,13 @@ protected:
         clipRect.addRect(QRectF(0.0, groove.top() - 1.0, qMax(0.0, center),
                                 groove.height() + 2.0));
         p.setClipPath(leftPath.intersected(clipRect));
-        p.setPen(QColor(34, 100, 141));
+        p.setPen(highlight.darker(140));
         p.drawRoundedRect(groove, radius, radius);
         p.setClipping(false);
 
         p.setRenderHint(QPainter::Antialiasing, false);
-        const QColor tickColor(136, 136, 136);
+        const QColor tickColor =
+            dark ? pal.color(QPalette::WindowText).darker(180) : QColor(136, 136, 136);
         for (int i = 0; i <= span; ++i) {
             const double tx =
                 handleW / 2.0 + (span > 0 ? static_cast<double>(i) * (width() - handleW) / span : 0.0);
@@ -94,10 +101,13 @@ protected:
         p.setRenderHint(QPainter::Antialiasing, true);
         const QRectF handle(center - handleW / 2.0, 0.0, handleW, 12.0);
         QLinearGradient hg(handle.topLeft(), handle.bottomRight());
-        hg.setColorAt(0.0, QColor(255, 255, 255));
-        hg.setColorAt(1.0, QColor(235, 235, 235));
+        hg.setColorAt(0.0, dark ? pal.color(QPalette::Button).lighter(145)
+                                : QColor(255, 255, 255));
+        hg.setColorAt(1.0, dark ? pal.color(QPalette::Button)
+                                : QColor(235, 235, 235));
         p.setBrush(hg);
-        p.setPen(QColor(180, 180, 180));
+        p.setPen(dark ? pal.color(QPalette::Midlight).lighter(135)
+                      : QColor(180, 180, 180));
         p.drawRoundedRect(handle, 3.0, 3.0);
     }
 

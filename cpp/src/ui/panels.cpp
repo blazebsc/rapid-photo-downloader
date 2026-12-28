@@ -637,6 +637,22 @@ private:
         return rpd::icon(QStringLiteral(":/assets/icons/folder.svg"), QSize(16, 16), this, true);
     }
 
+    public:
+    void refreshIcons()
+    {
+        const QIcon icon = folderIcon();
+        std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *item) {
+            if (!isDummy(item))
+                item->setIcon(0, icon);
+            for (int i = 0; i < item->childCount(); ++i)
+                walk(item->child(i));
+        };
+        for (int i = 0; i < topLevelItemCount(); ++i)
+            walk(topLevelItem(i));
+        viewport()->update();
+    }
+
+private:
     void addDummy(QTreeWidgetItem *item)
     {
         auto *dummy = new QTreeWidgetItem(item);
@@ -1273,6 +1289,13 @@ void SourcePanel::setDeviceChecked(const QString &uri, bool checked)
 void SourcePanel::setThisComputerPath(const QString &path)
 {
     thisComputerPath_ = path;
+    updateThisComputerDisplay();
+}
+
+void SourcePanel::applyTheme()
+{
+    if (fileTree_)
+        fileTree_->refreshIcons();
     updateThisComputerDisplay();
 }
 
