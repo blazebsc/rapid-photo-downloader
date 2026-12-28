@@ -269,6 +269,13 @@ int main(int argc, char *argv[])
                                  QStringLiteral("[path]"));
     parser.process(app);
 
+#if defined(Q_OS_LINUX)
+    if (::geteuid() == 0) {
+        std::fprintf(stderr, "Never run this program as the sudo / root user.\n");
+        return 1;
+    }
+#endif
+
     if (parser.isSet(QStringLiteral("version"))) {
         std::printf("Rapid Photo Downloader %s\n", qPrintable(kVersion));
         return 0;

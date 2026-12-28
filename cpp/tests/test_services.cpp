@@ -605,6 +605,17 @@ bool testPlatformUtilities()
               QStringLiteral("drvfs /media/win 9p rw,path=D:\\; 0 0\n"),
               QStringLiteral("D"))
           == QStringLiteral("/media/win"));
+    CHECK(Wsl::convertWindowsPath(QStringLiteral("%USERPROFILE%\\Pictures"),
+                                  QStringLiteral("/mnt"),
+                                  QStringLiteral("C:\\Users\\Bob"))
+          == QStringLiteral("/mnt/c/Users/Bob/Pictures"));
+    CHECK(Wsl::convertWindowsPath(QStringLiteral("\\\\?\\D:\\Media\\Clips"),
+                                  QStringLiteral("/mnt"))
+          == QStringLiteral("/mnt/d/Media/Clips"));
+    CHECK(Wsl::parseUserShellFolder(
+              QStringLiteral("    My Pictures    REG_EXPAND_SZ    %USERPROFILE%\\Pictures\n"),
+              QStringLiteral("My Pictures"))
+          == QStringLiteral("%USERPROFILE%\\Pictures"));
     const QStringList mountArgs =
         Wsl::mountArguments(QStringLiteral("D"), QStringLiteral("/mnt/d"), false, 1000, 1000);
     CHECK(mountArgs.contains(QStringLiteral("drvfs")));

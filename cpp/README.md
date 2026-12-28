@@ -4,7 +4,7 @@ Cross-platform C++20 / Qt6 rewrite alongside the Python codebase. Nothing in `ra
 
 ## Build, test, run
 
-Requires Qt 6.5+ and a C++20 compiler. On Linux, libgphoto2 is linked automatically when found via pkg-config.
+Requires Qt 6.4+ and a C++20 compiler. On Linux, libgphoto2 is linked automatically when found via pkg-config.
 
 ```sh
 cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -21,26 +21,28 @@ ctest --test-dir cpp/build --output-on-failure
 
 | Area | Source | Linux | macOS | Windows |
 |---|---|---|---|---|
-| Mounted volume / card / folder | `src/source/filesystemsource.cpp` | **Built + tested** | Syntax-checked | Syntax-checked |
+| Mounted volume / card / folder | `src/source/filesystemsource.cpp` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
 | PTP camera via libgphoto2 | `src/source/gphotosource.cpp` | **Built + tested** (live hardware open + error path) | off | off |
-| MTP / iOS via WPD (COM) | `src/source/wpdsource.cpp` | n/a | n/a | **Syntax-checked** (mingw-w64 against WPD headers); not run on hardware |
-| Camera / iPhone via ImageCaptureCore | `src/source/icdevicesource.mm` | n/a | **Syntax-checked** (clang ARC against macOS SDK); not run on hardware | n/a |
-| Naming engine (`generatename.py` port) | `src/core/namegenerator.*` | **Built + tested** | Syntax-checked | Syntax-checked |
-| Download/rename pipeline (`renameandmovefile.py` port) | `src/core/downloader.*` | **Built + tested** (end-to-end) | Syntax-checked | Syntax-checked |
-| Metadata (`metadataphoto.py`, `metadataexiftool.py`, `metadatavideo.py`) | `src/core/metadata.*`, `src/core/exiftoolprocess.*` | **Built + tested** (Exiv2 + MediaInfo + ExifTool batch) | Syntax-checked | Syntax-checked |
-| Preferences & downloads-today (`preferences.py`) | `src/core/preferences.*` | **Built + tested** | Syntax-checked | Syntax-checked |
-| Download history (`rpdsql.py` `DownloadedSQL`) | `src/core/history.*` | **Built + tested** | Syntax-checked | Syntax-checked |
-| RAW+JPEG sync (`SyncRawJpeg`) | `src/core/syncrawjpeg.*` | **Built + tested** | Syntax-checked | Syntax-checked |
-| Backup pipeline (`backupfile.py`) | `src/core/backup.*` | **Built + tested** | Syntax-checked | Syntax-checked |
-| Thumbnails & caches (`cache.py`, `thumbnailextractor.py`, `heif.py`) | `src/core/cache.*`, `src/core/thumbnailer.*` | **Built + tested** (Exiv2 previews, LibRaw, libheif, Qt6 Multimedia video frames, SQLite+FDO caches) | Syntax-checked | Syntax-checked |
-| Scan enrichment (`scan.py` metadata/history) | `src/core/scanner.*` | **Built + tested** | Syntax-checked | Syntax-checked |
-| App orchestration (`rapid.py` / `copyfiles.py` core flow) | `src/core/controller.*` | **Built + tested** | Syntax-checked | Syntax-checked |
-| Timeline grouping (`proximity.py`) & folder previews (`folderspreview.py`) | `src/core/proximity.*`, `src/core/folderspreview.*` | **Built + tested** | Syntax-checked | Syntax-checked |
-| Desktop GUI (`rapid.py` window + `ui/*.py`) | `src/ui/*` (`rapid-photo-downloader`) | **Built + run under Xvfb** (scan, thumbnails, download, backup, history verified end-to-end; see screenshots test) | Syntax-checked | Syntax-checked |
-| CLI options (`argumentsparse.py`) | `src/ui/main.cpp` + `rpd-cli` | **Built + tested** (`--version`, `--detailed-version`, `--extensions`, `--reset`, `--forget-remembered-files`, `--delete-thumbnail-cache`, `--camera-info`, destination/backup/renaming overrides, positional path) | Syntax-checked | Syntax-checked |
+| MTP / iOS via WPD (COM) | `src/source/wpdsource.cpp` | n/a | n/a | **Built + tested** (CI MinGW UCRT64); hardware run not verified |
+| Camera / iPhone via ImageCaptureCore | `src/source/icdevicesource.mm` | n/a | **Built + tested** (CI macOS); hardware run not verified | n/a |
+| Linux iOS via libimobiledevice/ifuse | `src/core/iosutils.*` | **Built + tested** | off | off |
+| WSL2 drives, iOS FUSE, UDisks auto-mount | `src/core/wslutils.*`, `iosutils.*`, `automount.*` | **Built + tested** (unit + WSL dialog smoke) | n/a | n/a |
+| Naming engine (`generatename.py` port) | `src/core/namegenerator.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Download/rename pipeline (`renameandmovefile.py` port) | `src/core/downloader.*` | **Built + tested** (end-to-end) | **Built + tested** (CI) | **Built + tested** (CI) |
+| Metadata (`metadataphoto.py`, `metadataexiftool.py`, `metadatavideo.py`) | `src/core/metadata.*`, `src/core/exiftoolprocess.*` | **Built + tested** (Exiv2 + MediaInfo + ExifTool batch) | **Built + tested** (CI) | **Built + tested** (CI) |
+| Preferences & downloads-today (`preferences.py`) | `src/core/preferences.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Download history (`rpdsql.py` `DownloadedSQL`) | `src/core/history.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| RAW+JPEG sync (`SyncRawJpeg`) | `src/core/syncrawjpeg.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Backup pipeline (`backupfile.py`) | `src/core/backup.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Thumbnails & caches (`cache.py`, `thumbnailextractor.py`, `heif.py`) | `src/core/cache.*`, `src/core/thumbnailer.*` | **Built + tested** (Exiv2 previews, LibRaw, libheif, Qt6 Multimedia video frames, SQLite+FDO caches) | **Built + tested** (CI) | **Built + tested** (CI) |
+| Scan enrichment (`scan.py` metadata/history) | `src/core/scanner.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| App orchestration (`rapid.py` / `copyfiles.py` core flow) | `src/core/controller.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Timeline grouping (`proximity.py`) & folder previews (`folderspreview.py`) | `src/core/proximity.*`, `src/core/folderspreview.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Desktop GUI (`rapid.py` window + `ui/*.py`) | `src/ui/*` (`rapid-photo-downloader`) | **Built + run under Xvfb** (scan, thumbnails, download, backup, history verified end-to-end; see screenshots test) | **Built + tested** (CI) | **Built + tested** (CI) |
+| CLI options (`argumentsparse.py`) | `src/ui/main.cpp` + `rpd-cli` | **Built + tested** (`--version`, `--detailed-version`, `--extensions`, `--reset`, `--forget-remembered-files`, `--delete-thumbnail-cache`, `--camera-info`, destination/backup/renaming overrides, positional path) | **Built + tested** (CI) | **Built + tested** (CI) |
 | Logging, single-instance lock, gettext→.qm translations | `src/ui/main.cpp`, `CMakeLists.txt` | **Built** (`.po` files compile to `.qm` via `lrelease`) | Same pipeline | Same pipeline |
 
-Verified on Linux with GCC and Clang, plus ASan/UBSan on all tests. Windows/macOS code paths were syntax-checked with a cross-compiler targeting the platform headers; runtime hardware testing on those OSes is still required.
+Verified on Linux with GCC and Clang, plus ASan/UBSan on all tests. GitHub Actions builds and tests Linux, Windows (UCRT64 MinGW), and macOS targets and packages `.AppImage`/`.deb`/tarball, `.zip`/Inno Setup installer, and `.dmg`. Live hardware paths (WSL2, iOS `ifuse`, UDisks/UDev hotplug, Windows WPD, macOS ImageCaptureCore) still need runtime verification on real devices.
 
 ## Naming and download pipeline (ports)
 
@@ -64,7 +66,7 @@ Ported alongside: metadata extraction (`MetadataReader`), `DownloadedSQL` histor
 
 **Desktop GUI** (`src/ui/`): faithful recreation of the original Python app's layout, palette and widgets using the original Fusion light/dark palettes (`ui/theme.*`) and the project's own SVG icons and thumbnail artwork (`assets/`, embedded via `resources.qrc`): top bar with source selector, blue pill Download button and menu button; rotated Timeline and Destination/Rename/Job Code/Back Up tabs; QPanelView headers; Devices/This Computer toggle switches; painted storage-use bars and stats; dark timeline cells with slider; destination folder trees with provisional-subfolder previews; original pale-gray thumbnail cards with checkboxes and extension badges; backup panel with projected storage row and options; and the Show/Sort/Select All control row with status bar progress. Newly detected cameras/devices are checked and scanned automatically, showing a header spinner, "Probing..." row, "Scanning …" status message and the indeterminate status-bar progress bar like the original; thumbnail generation reports determinate progress and completion returns to the marked-file summary. Existing media in the configured photo/video destination folders is imported into the download history so previously downloaded camera files are recognised, and camera/phone preview thumbnails are fetched and cached for the grid along with local Exiv2/LibRaw/libheif/Qt6 Multimedia thumbnails. Theme can be set to system/light/dark in Preferences → Display → Theme or with `--theme dark|light|system`; dark mode uses the original KDE-style dark Fusion palette. Also includes device polling/source panel, "This Computer" folder source, background Exiv2/LibRaw/libheif/Qt6 Multimedia thumbnail generation, timeline grouped by time proximity (adjustable slider), planned-subfolder preview (creates/cleans provisional folders), destination/job-code/rename/backup panels, preferences dialog (all main preference tabs plus language selector, cache delete/optimize and history maintenance), token-based name editor with custom preset saving, error log and about/tip dialogs, menu (preferences, error log, clear completed downloads, help, tip of the day, problem report, donation, translate, about, quit), progress/cancel with ETA, automatic download at startup/insertion and auto-exit options, single-instance lock, rotating file logging in `<cache>/rapid-photo-downloader/log/`, SIGINT/SIGTERM cleanup for provisional folders, translated UI loading converted `.qm` files, app icon lookup, and desktop/icon/translation CMake install rules.
 
-Remaining polish: update-check network feature, richer structured error-report links/notifications, and runtime hardware testing on Windows/macOS (syntax-checked there; Linux GUI tested under Xvfb; Linux AppImage/.deb/tarball built and AppImage verified running).
+Remaining work: runtime verification of hardware/OS integrations (WSL2, iOS `ifuse`, UDisks/UDev, Windows WPD, macOS ImageCaptureCore) and signing/notarization of distribution packages. Linux GUI is tested under Xvfb; Linux AppImage/.deb/tarball, Windows ZIP/installer, and macOS DMG are built by CI.
 
 ## `DeviceSource` contract
 
@@ -151,10 +153,3 @@ cpp/
     └── test_download.cpp            # naming tokens + end-to-end downloader tests
 ```
 
-## Next milestones
-
-1. **Metadata extraction seam:** Exiv2/ExifTool reader implementing `Downloader::MetadataProvider` (EXIF/XMP/IPTC fields feeding `FileMetadata`), plus `QProcess`-based ExifTool batch service for formats Exiv2 cannot handle.
-2. **History + sync RAW/JPEG:** `DownloadedSQL` equivalent (Qt6::Sql or sqlite3) and `SyncRawJpeg` matching with 30-second EXIF tolerance.
-3. **Thumbnails & previews:** LibRaw embedded previews, libheif, Qt6 Multimedia video frames, ExifTool fallback, thumbnail cache.
-4. **Qt6 Widgets UI:** port `raphodo/ui/*.py`, reuse translations via `lconvert`.
-5. **Packaging:** `windeployqt` + Inno Setup/WiX; `macdeployqt` + codesign/notarization.

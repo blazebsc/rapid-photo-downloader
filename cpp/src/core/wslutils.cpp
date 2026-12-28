@@ -198,9 +198,128 @@ bool isFilteredPath(const QString &path)
     return false;
 }
 
+QString convertWindowsPath(const QString &windowsPath, const QString &root,
+                           const QString &home)
+{
+    QString path = windowsPath.trimmed();
+    if (path.isEmpty())
+        return {};
+    if (path.startsWith(QStringLiteral("\\\\?\\")))
+        path.remove(0, 4);
+    if (!home.isEmpty()) {
+        const QString windowsHome = QString(home).replace(QLatin1Char('/'), QLatin1Char('\\'));
+        const QString envVar = QStringLiteral("%USERPROFILE%");
+        qsizetype pos = 0;
+        while ((pos = path.indexOf(envVar, pos, Qt::CaseInsensitive)) >= 0) {
+            path.replace(pos, envVar.size(), windowsHome);
+            pos += windowsHome.size();
+        }
+    }
+    path.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (path.startsWith(QLatin1Char('/')))
+        return QDir::cleanPath(path);
+    const QRegularExpression drive(QStringLiteral("^([A-Za-z]):/(.*)$"));
+    const QRegularExpressionMatch match = drive.match(path);
+    if (match.hasMatch()) {
+        return QDir::cleanPath(QDir(root).filePath(
+            match.captured(1).toLower() + QLatin1Char('/') + match.captured(2)));
+    }
+    return QDir::cleanPath(path);
+}
+
+QString parseUserShellFolder(const QString &registryOutput, const QString &valueName)
+{
+    const QRegularExpression re(
+        QStringLiteral("^\\s*%1\\s+REG_(?:EXPAND_)?SZ\\s+(.+?)\\s*$")
+            .arg(QRegularExpression::escape(valueName)),
+        QRegularExpression::MultilineOption | QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch match = re.match(registryOutput);
+    return match.hasMatch() ? match.captured(1).trimmed() : QString();
+}
+
 QString standardMountPoint(const QString &root, const QString &driveLetter)
 {
     return QDir(root).filePath(driveLetter.left(1).toLower());
+}
+
+namespace {
+QString runWindowsTool(const QString &program, const QStringList &args, int timeoutMs = 4000)
+{
+    QByteArray out;
+    QByteArray err;
+    int code = -1;
+    if (!runProcess(program, args, {}, timeoutMs, &code, &out, &err))
+        return {};
+    return decodeWindowsOutput(out).trimmed();
+}
+} // namespace
+
+QString windowsHome()
+{
+    static const QString home = [] {
+#if defined(Q_OS_LINUX)
+        if (!isWsl2())
+            return QString();
+        QString value = runWindowsTool(QStringLiteral("wslvar"), {QStringLiteral("USERPROFILE")});
+        if (value.isEmpty()) {
+            value = runWindowsTool(QStringLiteral("cmd.exe"),
+                                   {QStringLiteral("/c"), QStringLiteral("echo"),
+                                    QStringLiteral("%USERPROFILE%")});
+        }
+        return value;
+#else
+        return QString();
+#endif
+    }();
+    return home;
+}
+
+QString windowsPicturesFolder()
+{
+    static const QString folder = [] {
+#if defined(Q_OS_LINUX)
+        if (!isWsl2())
+            return QString();
+        const QString home = windowsHome();
+        const QString output = runWindowsTool(
+            QStringLiteral("reg.exe"),
+            {QStringLiteral("query"),
+             QStringLiteral("HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion"
+                            "\\Explorer\\User Shell Folders\\"),
+             QStringLiteral("/v"), QStringLiteral("My Pictures")});
+        QString raw = parseUserShellFolder(output, QStringLiteral("My Pictures"));
+        if (raw.isEmpty() && !home.isEmpty())
+            raw = home + QStringLiteral("\\Pictures");
+        return convertWindowsPath(raw, mountRoot(), home);
+#else
+        return QString();
+#endif
+    }();
+    return folder;
+}
+
+QString windowsVideosFolder()
+{
+    static const QString folder = [] {
+#if defined(Q_OS_LINUX)
+        if (!isWsl2())
+            return QString();
+        const QString home = windowsHome();
+        const QString output = runWindowsTool(
+            QStringLiteral("reg.exe"),
+            {QStringLiteral("query"),
+             QStringLiteral("HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion"
+                            "\\Explorer\\User Shell Folders\\"),
+             QStringLiteral("/v"), QStringLiteral("My Video")});
+        QString raw = parseUserShellFolder(output, QStringLiteral("My Video"));
+        if (raw.isEmpty() && !home.isEmpty())
+            raw = home + QStringLiteral("\\Videos");
+        return convertWindowsPath(raw, mountRoot(), home);
+#else
+        return QString();
+#endif
+    }();
+    return folder;
 }
 
 QString mountPointFromProcMounts(const QString &procMounts, const QString &driveLetter)

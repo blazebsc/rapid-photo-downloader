@@ -10,6 +10,7 @@
 
 #include "core/downloader.h"
 #include "core/namegenerator.h"
+#include "core/wslutils.h"
 
 namespace {
 
@@ -20,6 +21,11 @@ struct PrefDefinition {
 
 QString platformPicturesDirectory()
 {
+    if (Wsl::isWsl2()) {
+        const QString wsl = Wsl::windowsPicturesFolder();
+        if (!wsl.isEmpty())
+            return wsl;
+    }
     QString p = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
     if (p.isEmpty())
         p = QDir::homePath();
@@ -28,6 +34,11 @@ QString platformPicturesDirectory()
 
 QString platformVideosDirectory()
 {
+    if (Wsl::isWsl2()) {
+        const QString wsl = Wsl::windowsVideosFolder();
+        if (!wsl.isEmpty())
+            return wsl;
+    }
     QString p = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     if (p.isEmpty())
         p = QDir::homePath();

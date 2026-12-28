@@ -23,6 +23,14 @@ QString mountRoot();
 QStringList filterDirectories();
 bool isFilteredPath(const QString &path);
 
+// Windows user folders exposed through WSL interop (port of wslutils.py helpers).
+QString convertWindowsPath(const QString &windowsPath, const QString &mountRoot,
+                           const QString &windowsHome = {});
+QString parseUserShellFolder(const QString &registryOutput, const QString &valueName);
+QString windowsHome();
+QString windowsPicturesFolder();
+QString windowsVideosFolder();
+
 QString standardMountPoint(const QString &root, const QString &driveLetter);
 QString mountPointFromProcMounts(const QString &procMounts, const QString &driveLetter);
 QString mountPointForLetter(const QString &driveLetter);
