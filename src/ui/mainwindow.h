@@ -182,6 +182,7 @@ private:
     JobCodePanel *jobCodePanel_ = nullptr;
 
     QSplitter *centerSplitter_ = nullptr;
+    QSplitter *leftSplitter_ = nullptr;
     QStackedWidget *rightStack_ = nullptr;
     QToolButton *menuButton_ = nullptr;
     QPushButton *sourceButton_ = nullptr;

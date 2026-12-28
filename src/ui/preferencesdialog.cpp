@@ -445,6 +445,27 @@ void PreferencesDialog::reload()
 
 void PreferencesDialog::acceptChanges()
 {
+    const QStringList scanKeys = {
+        QStringLiteral("only_external_mounts"),
+        QStringLiteral("device_autodetection"),
+        QStringLiteral("scan_specific_folders"),
+        QStringLiteral("folders_to_scan"),
+        QStringLiteral("ignored_paths"),
+        QStringLiteral("use_re_ignored_paths"),
+        QStringLiteral("volume_whitelist"),
+        QStringLiteral("volume_blacklist"),
+        QStringLiteral("camera_blacklist"),
+        QStringLiteral("warn_unhandled_files"),
+        QStringLiteral("ignore_unhandled_file_exts"),
+        QStringLiteral("force_exiftool"),
+        QStringLiteral("force_exiftool_video"),
+        QStringLiteral("ignore_time_zone_changes"),
+        QStringLiteral("time_zone_offset_resolution"),
+    };
+    QHash<QString, QVariant> oldScanValues;
+    for (const QString &key : scanKeys)
+        oldScanValues.insert(key, prefs_.value(key));
+
     for (const auto &[key, cb] : boolFields_)
         prefs_.setValue(key, cb->isChecked());
     for (const auto &[key, spin] : intFields_)
@@ -486,6 +507,15 @@ void PreferencesDialog::acceptChanges()
     if (cores > 0 && prefs_.maxCpuCores() > cores)
         prefs_.setValue(QStringLiteral("max_cpu_cores"), cores);
     prefs_.sync();
+    bool scanChanged = false;
+    for (const QString &key : scanKeys) {
+        if (oldScanValues.value(key) != prefs_.value(key)) {
+            scanChanged = true;
+            break;
+        }
+    }
+    if (scanChanged)
+        emit scanPreferencesChanged();
     emit preferencesChanged();
     accept();
 }

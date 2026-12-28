@@ -23,6 +23,7 @@ public:
 
 signals:
     void preferencesChanged();
+    void scanPreferencesChanged();
 
 private slots:
     void acceptChanges();

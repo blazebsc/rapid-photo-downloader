@@ -355,6 +355,39 @@ MainWindow::MainWindow(const AppCore::Options &options, QWidget *parent)
     const QByteArray geom = settings.value(QStringLiteral("CppGui/mainWindowGeometryV2")).toByteArray();
     if (!geom.isEmpty())
         restoreGeometry(geom);
+    const QByteArray centerState =
+        settings.value(QStringLiteral("CppGui/centerSplitterState")).toByteArray();
+    if (!centerState.isEmpty())
+        centerSplitter_->restoreState(centerState);
+    const QByteArray leftState =
+        settings.value(QStringLiteral("CppGui/leftSplitterState")).toByteArray();
+    if (!leftState.isEmpty())
+        leftSplitter_->restoreState(leftState);
+    sourceButton_->setChecked(
+        settings.value(QStringLiteral("CppGui/sourcePanelVisible"), true).toBool());
+    sourcePanel_->setVisible(sourceButton_->isChecked());
+    timelineButton_->setChecked(
+        settings.value(QStringLiteral("CppGui/timelinePanelVisible"), true).toBool());
+    timelinePanel_->setVisible(timelineButton_->isChecked());
+    const int rightPage = qBound(
+        0, settings.value(QStringLiteral("CppGui/rightPanel"), 0).toInt(), 3);
+    const QVector<RotatedButton *> rightButtons = {
+        destinationButton_, renameButton_, jobCodeButton_, backupButton_};
+    const bool rightVisible =
+        settings.value(QStringLiteral("CppGui/rightPanelVisible"), true).toBool();
+    for (int i = 0; i < rightButtons.size(); ++i)
+        rightButtons.at(i)->setChecked(rightVisible && i == rightPage);
+    rightStack_->setCurrentIndex(rightPage);
+    rightStack_->setVisible(rightVisible);
+    if (showCombo_)
+        showCombo_->setCurrentIndex(
+            qBound(0, settings.value(QStringLiteral("CppGui/showFilter"), 0).toInt(), 1));
+    if (sortCombo_)
+        sortCombo_->setCurrentIndex(
+            settings.value(QStringLiteral("CppGui/sortColumn"), 0).toInt());
+    if (sortOrderCombo_)
+        sortOrderCombo_->setCurrentIndex(
+            qBound(0, settings.value(QStringLiteral("CppGui/sortOrder"), 0).toInt(), 1));
 
     // Reconstruct download history from existing destination files if needed.
     {
@@ -478,17 +511,17 @@ void MainWindow::setupUi()
     auto *leftContainerLayout = new QVBoxLayout(leftContainer);
     leftContainerLayout->setContentsMargins(0, 0, 0, 0);
     leftContainerLayout->setSpacing(0);
-    auto *leftSplitter = new QSplitter(Qt::Vertical, leftContainer);
-    leftSplitter->setHandleWidth(4);
-    leftSplitter->setChildrenCollapsible(false);
-    sourcePanel_ = new SourcePanel(leftSplitter);
-    timelinePanel_ = new TimelinePanel(core_.prefs(), leftSplitter);
-    leftSplitter->addWidget(sourcePanel_);
-    leftSplitter->addWidget(timelinePanel_);
-    leftSplitter->setStretchFactor(0, 0);
-    leftSplitter->setStretchFactor(1, 1);
-    leftSplitter->setSizes({306, 326});
-    leftContainerLayout->addWidget(leftSplitter);
+    leftSplitter_ = new QSplitter(Qt::Vertical, leftContainer);
+    leftSplitter_->setHandleWidth(4);
+    leftSplitter_->setChildrenCollapsible(false);
+    sourcePanel_ = new SourcePanel(leftSplitter_);
+    timelinePanel_ = new TimelinePanel(core_.prefs(), leftSplitter_);
+    leftSplitter_->addWidget(sourcePanel_);
+    leftSplitter_->addWidget(timelinePanel_);
+    leftSplitter_->setStretchFactor(0, 0);
+    leftSplitter_->setStretchFactor(1, 1);
+    leftSplitter_->setSizes({306, 326});
+    leftContainerLayout->addWidget(leftSplitter_);
     centerSplitter_->addWidget(leftContainer);
 
     grid_ = new QListWidget(centerSplitter_);
@@ -2252,6 +2285,10 @@ void MainWindow::showPreferences()
     PreferencesDialog dialog(core_.prefs(), this);
     connect(&dialog, &PreferencesDialog::preferencesChanged, this,
             &MainWindow::onPreferencesChanged);
+    connect(&dialog, &PreferencesDialog::scanPreferencesChanged, this, [this]() {
+        rescanCheckedDevices();
+        refreshDevices();
+    });
     dialog.exec();
 }
 
@@ -3222,6 +3259,30 @@ void MainWindow::closeEvent(QCloseEvent *event)
     QSettings settings(QStringLiteral("Rapid Photo Downloader"),
                        QStringLiteral("Rapid Photo Downloader"));
     settings.setValue(QStringLiteral("CppGui/mainWindowGeometryV2"), saveGeometry());
+    if (centerSplitter_)
+        settings.setValue(QStringLiteral("CppGui/centerSplitterState"),
+                          centerSplitter_->saveState());
+    if (leftSplitter_)
+        settings.setValue(QStringLiteral("CppGui/leftSplitterState"),
+                          leftSplitter_->saveState());
+    if (sourceButton_)
+        settings.setValue(QStringLiteral("CppGui/sourcePanelVisible"),
+                          sourceButton_->isChecked());
+    if (timelineButton_)
+        settings.setValue(QStringLiteral("CppGui/timelinePanelVisible"),
+                          timelineButton_->isChecked());
+    if (rightStack_)
+        settings.setValue(QStringLiteral("CppGui/rightPanel"), rightStack_->currentIndex());
+    if (rightStack_)
+        settings.setValue(QStringLiteral("CppGui/rightPanelVisible"),
+                          rightStack_->isVisible());
+    if (showCombo_)
+        settings.setValue(QStringLiteral("CppGui/showFilter"), showCombo_->currentIndex());
+    if (sortCombo_)
+        settings.setValue(QStringLiteral("CppGui/sortColumn"), sortCombo_->currentIndex());
+    if (sortOrderCombo_)
+        settings.setValue(QStringLiteral("CppGui/sortOrder"),
+                          sortOrderCombo_->currentIndex());
     settings.sync();
     core_.prefs().sync();
     event->accept();
