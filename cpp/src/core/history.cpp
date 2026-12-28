@@ -107,6 +107,7 @@ void DownloadedSQL::importExistingMedia(const QString &photoFolder, const QStrin
         "(file_name, size, mtime, download_name, download_datetime) "
         "VALUES (?, ?, ?, ?, ?)"));
     const QStringList roots = {photoFolder, videoFolder};
+    db_.transaction();
     for (const QString &root : roots) {
         if (root.isEmpty() || !QFileInfo(root).isDir())
             continue;
@@ -126,6 +127,7 @@ void DownloadedSQL::importExistingMedia(const QString &photoFolder, const QStrin
             q.exec();
         }
     }
+    db_.commit();
 }
 
 QVector<int> DownloadedSQL::timeZoneOffsets(int resolutionMinutes)
