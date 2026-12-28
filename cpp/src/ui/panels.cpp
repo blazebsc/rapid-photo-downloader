@@ -25,6 +25,7 @@
 #include <QPalette>
 #include <QSet>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSpinBox>
 #include <QStorageInfo>
 #include <QStyle>
@@ -792,6 +793,12 @@ public:
         });
         connect(tree_, &QTreeWidget::itemExpanded, this,
                 [this](QTreeWidgetItem *item) { populateChildren(item); });
+    }
+
+    void resizeEvent(QResizeEvent *event) override
+    {
+        updateHeader();
+        QWidget::resizeEvent(event);
     }
 
     void setFolder(const QString &path, const QString &fallbackTitle)

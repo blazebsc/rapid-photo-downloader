@@ -92,6 +92,8 @@ private:
         FileKind kind;
         qint64 size;
         QDateTime mtime;
+        bool remote = false;
+        DeviceFile remoteFile;
     };
     struct DownloadTask {
         QString uri;

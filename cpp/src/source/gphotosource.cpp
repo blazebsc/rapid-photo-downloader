@@ -410,6 +410,48 @@ Result<QVector<RemoteFile>> GPhotoSource::listFiles(const ScanOptions &options,
     return Result<QVector<RemoteFile>>::success(std::move(out));
 }
 
+Result<QByteArray> GPhotoSource::thumbnailData(const RemoteFile &file,
+                                              const std::atomic_bool &cancelled) const
+{
+    if (cancelled.load(std::memory_order_relaxed))
+        return Result<QByteArray>::cancelled();
+    if (!camera_)
+        return Result<QByteArray>::failure(QStringLiteral("Camera is not open"));
+
+    const qsizetype slash = file.id.lastIndexOf(QLatin1Char('/'));
+    if (slash < 0)
+        return Result<QByteArray>::failure(QStringLiteral("Invalid gphoto2 file id: %1").arg(file.id));
+    const QString folder = slash == 0 ? QStringLiteral("/") : file.id.left(slash);
+    const QString name = file.id.mid(slash + 1);
+
+    CameraFile *cameraFile = nullptr;
+    if (gp_file_new(&cameraFile) < 0 || !cameraFile)
+        return Result<QByteArray>::failure(QStringLiteral("Cannot allocate camera file"));
+
+    lastError_.clear();
+    const QByteArray folderUtf8 = folder.toUtf8();
+    const QByteArray nameUtf8 = name.toUtf8();
+    const int rc = gp_camera_file_get(camera_, folderUtf8.constData(), nameUtf8.constData(),
+                                      GP_FILE_TYPE_PREVIEW, cameraFile, context_);
+    if (rc < 0) {
+        const QString err = gpError(rc);
+        gp_file_unref(cameraFile);
+        return Result<QByteArray>::failure(
+            QStringLiteral("Cannot read preview for %1: %2").arg(file.id, err));
+    }
+
+    const char *data = nullptr;
+    unsigned long size = 0;
+    gp_file_get_data_and_size(cameraFile, &data, &size);
+    QByteArray out;
+    if (data && size > 0)
+        out = QByteArray(data, static_cast<qsizetype>(size));
+    gp_file_unref(cameraFile);
+    if (out.isEmpty())
+        return Result<QByteArray>::failure(QStringLiteral("Empty preview for %1").arg(file.id));
+    return Result<QByteArray>::success(std::move(out));
+}
+
 Result<qint64> GPhotoSource::readChunk(const QString &fileId,
                                        qint64 offset,
                                        char *buffer,

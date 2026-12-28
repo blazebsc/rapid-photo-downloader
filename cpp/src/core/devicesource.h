@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QString>
 #include <QVector>
@@ -81,6 +82,15 @@ public:
 
     // True for mounted volumes/card readers/folders (not camera/phone protocols).
     virtual bool isFilesystem() const { return false; }
+
+    // Optional camera/phone preview thumbnail (usually JPEG bytes) for a remote file.
+    virtual Result<QByteArray> thumbnailData(const RemoteFile &file,
+                                             const std::atomic_bool &cancelled) const
+    {
+        Q_UNUSED(file);
+        Q_UNUSED(cancelled);
+        return Result<QByteArray>::failure(QStringLiteral("Thumbnails not supported"));
+    }
 
     // Reads a byte range by looping readChunk(); returns fewer bytes at EOF.
     Result<QByteArray> readRange(const RemoteFile &file, qint64 offset, qint64 length,

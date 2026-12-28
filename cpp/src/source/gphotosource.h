@@ -22,6 +22,9 @@ public:
 
     DeviceInfo info() const override { return info_; }
 
+    Result<QByteArray> thumbnailData(const RemoteFile &file,
+                                     const std::atomic_bool &cancelled) const override;
+
 protected:
     Result<QVector<RemoteFile>> listFiles(const ScanOptions &options,
                                           const std::atomic_bool &cancelled) const override;

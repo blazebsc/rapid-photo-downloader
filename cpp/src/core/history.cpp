@@ -1,11 +1,15 @@
 #include "core/history.h"
 
 #include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
 #include <QUuid>
 #include <QVariant>
+
+#include "core/filetypes.h"
 
 namespace {
 constexpr qint64 kMaxOffsetSeconds = 86400;
@@ -93,6 +97,37 @@ void DownloadedSQL::addDownloadedFile(const QString &name, qint64 size,
     q.exec();
 }
 
+void DownloadedSQL::importExistingMedia(const QString &photoFolder, const QString &videoFolder)
+{
+    if (!open_)
+        return;
+    QSqlQuery q(db_);
+    q.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO downloaded "
+        "(file_name, size, mtime, download_name, download_datetime) "
+        "VALUES (?, ?, ?, ?, ?)"));
+    const QStringList roots = {photoFolder, videoFolder};
+    for (const QString &root : roots) {
+        if (root.isEmpty() || !QFileInfo(root).isDir())
+            continue;
+        QDirIterator it(root, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            it.next();
+            const QFileInfo fi = it.fileInfo();
+            const QString ext = extractExtension(fi.fileName());
+            if (!fileKindForExtension(ext).has_value())
+                continue;
+            const QDateTime modified = fi.lastModified();
+            q.addBindValue(fi.fileName());
+            q.addBindValue(fi.size());
+            q.addBindValue(modified.toMSecsSinceEpoch() / 1000.0);
+            q.addBindValue(fi.absoluteFilePath());
+            q.addBindValue(modified.toString(Qt::ISODate));
+            q.exec();
+        }
+    }
+}
+
 QVector<int> DownloadedSQL::timeZoneOffsets(int resolutionMinutes)
 {
     // Port of DownloadedSQL.time_zone_offsets generation:
@@ -119,7 +154,7 @@ HistoryRecord DownloadedSQL::fileDownloaded(const QString &name, qint64 size,
     QSqlQuery q(db_);
     q.prepare(QStringLiteral(
         "SELECT download_name, download_datetime FROM downloaded "
-        "WHERE file_name=? AND size=? AND mtime=?"));
+        "WHERE lower(file_name)=lower(?) AND size=? AND mtime=?"));
     q.addBindValue(name);
     q.addBindValue(size);
     q.addBindValue(modificationTimeSeconds);
@@ -137,7 +172,7 @@ HistoryRecord DownloadedSQL::fileDownloaded(const QString &name, qint64 size,
         QSqlQuery cached(db_);
         cached.prepare(QStringLiteral(
             "SELECT download_name, download_datetime FROM downloaded "
-            "WHERE file_name=? AND size=? AND mtime=?"));
+            "WHERE lower(file_name)=lower(?) AND size=? AND mtime=?"));
         cached.addBindValue(name);
         cached.addBindValue(size);
         cached.addBindValue(modificationTimeSeconds - foundOffsetSeconds_);
@@ -152,7 +187,7 @@ HistoryRecord DownloadedSQL::fileDownloaded(const QString &name, qint64 size,
     QSqlQuery range(db_);
     range.prepare(QStringLiteral(
         "SELECT download_name, download_datetime, mtime FROM downloaded "
-        "WHERE file_name=? AND size=? AND mtime<=? AND mtime>=?"));
+        "WHERE lower(file_name)=lower(?) AND size=? AND mtime<=? AND mtime>=?"));
     range.addBindValue(name);
     range.addBindValue(size);
     range.addBindValue(modificationTimeSeconds + kMaxOffsetSeconds);

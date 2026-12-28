@@ -32,6 +32,10 @@ public:
     void addDownloadedFile(const QString &name, qint64 size, double modificationTimeSeconds,
                            const QString &downloadFullFileName);
 
+    // Imports existing media files from destination folders that are not yet in the
+    // history database (best-effort reconstruction after a history reset).
+    void importExistingMedia(const QString &photoFolder, const QString &videoFolder);
+
     // timeZoneOffsetResolutionMinutes: 0 disables the +/-24h time-zone tolerance logic,
     // 15/30/60 match the Python preferences.time_zone_offset_resolution values.
     HistoryRecord fileDownloaded(const QString &name, qint64 size,

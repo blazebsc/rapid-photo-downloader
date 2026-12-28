@@ -95,7 +95,7 @@ ScanResult AppCore::scan(const QString &uriOrPath, bool readMetadata,
     Scanner scanner(history(), exifTool());
     const ScanOptions scanOptions = Scanner::scanOptionsFromPreferences(*prefs_);
     const int tzResolution =
-        prefs_->ignoreTimeZoneChanges() ? 0 : prefs_->timeZoneOffsetResolution();
+        prefs_->ignoreTimeZoneChanges() ? prefs_->timeZoneOffsetResolution() : 0;
     return scanner.scanDevice(**opened.value, scanOptions, readMetadata, cancelled, tzResolution);
 }
 

@@ -6,6 +6,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QColor>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
@@ -60,6 +61,7 @@
 #include "core/deviceactions.h"
 #include "core/devicefactory.h"
 #include "core/exiftoolprocess.h"
+#include "core/history.h"
 #include "core/preferences.h"
 #include "ui/originalwidgets.h"
 #include "ui/panels.h"
@@ -257,6 +259,13 @@ MainWindow::MainWindow(const AppCore::Options &options, QWidget *parent)
     const QByteArray geom = settings.value(QStringLiteral("CppGui/mainWindowGeometryV2")).toByteArray();
     if (!geom.isEmpty())
         restoreGeometry(geom);
+
+    // Reconstruct download history from existing destination files if needed.
+    {
+        DownloadedSQL history;
+        history.importExistingMedia(core_.prefs().photoDownloadFolder(),
+                                    core_.prefs().videoDownloadFolder());
+    }
 
     deviceTimer_ = new QTimer(this);
     deviceTimer_->setInterval(2500);
@@ -909,6 +918,8 @@ void MainWindow::addGridEntriesForSource(const QString &uri, const ScanResult &s
 
     updatingGrid_ = true;
     QVector<ThumbJob> jobs;
+    const SourceEntry *scanSource = findSource(uri);
+    const bool remoteSource = scanSource && scanSource->info.kind != DeviceKind::Volume;
     for (const ScannedFile &sf : scan.files) {
         GridEntry entry;
         entry.sourceUri = uri;
@@ -945,7 +956,7 @@ void MainWindow::addGridEntriesForSource(const QString &uri, const ScanResult &s
         gridIndexByKey_.insert(gridKey(uri, sf.file.sourcePath()), index);
         grid_->addItem(entry.item);
 
-        // Local files can be thumbnailed immediately; remote files show a placeholder.
+        // Local files can be thumbnailed immediately; remote camera files fetch previews.
         if (QFileInfo::exists(sf.file.id)) {
             ThumbJob job;
             job.sourceUri = uri;
@@ -954,6 +965,16 @@ void MainWindow::addGridEntriesForSource(const QString &uri, const ScanResult &s
             job.kind = sf.file.kind;
             job.size = sf.file.size;
             job.mtime = sf.file.mtime;
+            jobs.append(job);
+        } else if (remoteSource && !sf.file.id.isEmpty()) {
+            ThumbJob job;
+            job.sourceUri = uri;
+            job.sourcePath = sf.file.sourcePath();
+            job.kind = sf.file.kind;
+            job.size = sf.file.size;
+            job.mtime = sf.file.mtime;
+            job.remote = true;
+            job.remoteFile = sf.file;
             jobs.append(job);
         }
     }
@@ -1063,42 +1084,93 @@ void MainWindow::startThumbnailJobs(const QVector<ThumbJob> &jobs)
     }
     updateStatusAndProgress();
 
-    QThread *thread = QThread::create([this, jobs, opts, shutdown]() {
-        Thumbnailer thumbnails(true, true, opts.thumbnailCacheDir, opts.fdoBaseDir);
-        std::unique_ptr<Preferences> prefs =
-            opts.preferencesIni.isEmpty() ? std::make_unique<Preferences>()
-                                          : std::make_unique<Preferences>(opts.preferencesIni);
-        ExifToolProcess exifTool;
-        ExifToolProcess *et = nullptr;
-        if (opts.openExifTool && exifTool.start())
-            et = &exifTool;
-
-        ThumbnailOptions to;
-        to.useThumbnailCache = prefs->useThumbnailCache();
-        to.writeFdoThumbnails = false;
-        to.exifTool = et;
-
-        for (const ThumbJob &job : jobs) {
-            if (shutdown->load())
-                break;
-            ThumbnailResult result =
-                thumbnails.generate(job.localPath, job.kind, job.size, job.mtime, to);
-            if (result.success && !result.thumbnail.isNull()) {
-                const QImage image = result.thumbnail;
-                QMetaObject::invokeMethod(
-                    this,
-                    [this, uri = job.sourceUri, path = job.sourcePath, image]() {
-                        applyThumbnail(uri, path, image);
-                    },
-                    Qt::QueuedConnection);
-            }
-            QMetaObject::invokeMethod(
-                this, [this, uri = job.sourceUri]() { onThumbnailProgress(uri); },
-                Qt::QueuedConnection);
-        }
+    const bool remoteBatch = !jobs.isEmpty() && jobs.first().remote;
+    QThread *thread = QThread::create([this, jobs, opts, shutdown, remoteBatch]() {
         QSet<QString> sourcesInBatch;
         for (const ThumbJob &job : jobs)
             sourcesInBatch.insert(job.sourceUri);
+
+        if (remoteBatch) {
+            const QString cacheDir =
+                QDir(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation))
+                    .filePath(QStringLiteral("rapid-photo-downloader/camera-thumbnails"));
+            QDir().mkpath(cacheDir);
+            auto cachePathFor = [&cacheDir](const ThumbJob &job) {
+                const QByteArray key =
+                    (job.remoteFile.id + QLatin1Char('|') + QString::number(job.size)
+                     + QLatin1Char('|') + QString::number(job.mtime.toSecsSinceEpoch()))
+                        .toUtf8();
+                return QDir(cacheDir).filePath(
+                    QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Md5)
+                                            .toHex())
+                    + QStringLiteral(".jpg"));
+            };
+            Result<std::unique_ptr<DeviceSource>> opened =
+                openDevice(jobs.first().sourceUri);
+            DeviceSource *device = opened.ok() ? opened.value->get() : nullptr;
+            for (const ThumbJob &job : jobs) {
+                if (shutdown->load())
+                    break;
+                QImage image(cachePathFor(job));
+                const QString cachePath = cachePathFor(job);
+                if (image.isNull() && device) {
+                    const Result<QByteArray> data =
+                        device->thumbnailData(job.remoteFile, *shutdown);
+                    if (data.ok() && !data.value->isEmpty())
+                        image = QImage::fromData(*data.value);
+                    if (!image.isNull()) {
+                        if (image.width() > 160 || image.height() > 160)
+                            image = image.scaled(QSize(160, 160), Qt::KeepAspectRatio,
+                                                 Qt::SmoothTransformation);
+                        image.save(cachePath, "JPG", 85);
+                    }
+                }
+                if (!image.isNull()) {
+                    QMetaObject::invokeMethod(
+                        this,
+                        [this, uri = job.sourceUri, path = job.sourcePath, image]() {
+                            applyThumbnail(uri, path, image);
+                        },
+                        Qt::QueuedConnection);
+                }
+                QMetaObject::invokeMethod(
+                    this, [this, uri = job.sourceUri]() { onThumbnailProgress(uri); },
+                    Qt::QueuedConnection);
+            }
+        } else {
+            Thumbnailer thumbnails(true, true, opts.thumbnailCacheDir, opts.fdoBaseDir);
+            std::unique_ptr<Preferences> prefs =
+                opts.preferencesIni.isEmpty() ? std::make_unique<Preferences>()
+                                              : std::make_unique<Preferences>(opts.preferencesIni);
+            ExifToolProcess exifTool;
+            ExifToolProcess *et = nullptr;
+            if (opts.openExifTool && exifTool.start())
+                et = &exifTool;
+
+            ThumbnailOptions to;
+            to.useThumbnailCache = prefs->useThumbnailCache();
+            to.writeFdoThumbnails = false;
+            to.exifTool = et;
+
+            for (const ThumbJob &job : jobs) {
+                if (shutdown->load())
+                    break;
+                ThumbnailResult result =
+                    thumbnails.generate(job.localPath, job.kind, job.size, job.mtime, to);
+                if (result.success && !result.thumbnail.isNull()) {
+                    const QImage image = result.thumbnail;
+                    QMetaObject::invokeMethod(
+                        this,
+                        [this, uri = job.sourceUri, path = job.sourcePath, image]() {
+                            applyThumbnail(uri, path, image);
+                        },
+                        Qt::QueuedConnection);
+                }
+                QMetaObject::invokeMethod(
+                    this, [this, uri = job.sourceUri]() { onThumbnailProgress(uri); },
+                    Qt::QueuedConnection);
+            }
+        }
         for (const QString &uri : sourcesInBatch) {
             QMetaObject::invokeMethod(
                 this, [this, uri]() { onThumbnailsFinished(uri); },
@@ -1119,7 +1191,10 @@ void MainWindow::applyThumbnail(const QString &uri, const QString &sourcePath,
     QListWidgetItem *item = gridEntries_[it.value()].item;
     if (!item)
         return;
-    item->setIcon(QIcon(QPixmap::fromImage(image)));
+    QImage thumb = image;
+    if (thumb.width() > 160 || thumb.height() > 160)
+        thumb = thumb.scaled(QSize(160, 160), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    item->setIcon(QIcon(QPixmap::fromImage(thumb)));
 }
 
 void MainWindow::selectAll()
