@@ -1,73 +1,158 @@
-# Rapid Photo Downloader
+# Rapid Photo Downloader — C++ / Qt6 port
 
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff) [![Hatch project](https://img.shields.io/badge/%F0%9F%A5%9A-Hatch-4051b5.svg)](https://github.com/pypa/hatch) [![GitButler](https://img.shields.io/badge/GitButler-%23B9F4F2?logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB3aWR0aD0iMzkiIGhlaWdodD0iMjgiIHZpZXdCb3g9IjAgMCAzOSAyOCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTI1LjIxNDUgMTIuMTk5N0wyLjg3MTA3IDEuMzg5MTJDMS41NDI5NSAwLjc0NjUzMiAwIDEuNzE0MDYgMCAzLjE4OTQ3VjI0LjgxMDVDMCAyNi4yODU5IDEuNTQyOTUgMjcuMjUzNSAyLjg3MTA3IDI2LjYxMDlMMjUuMjE0NSAxNS44MDAzQzI2LjcxOTcgMTUuMDcyMSAyNi43MTk3IDEyLjkyNzkgMjUuMjE0NSAxMi4xOTk3WiIgZmlsbD0iYmxhY2siLz4KPHBhdGggZD0iTTEzLjc4NTUgMTIuMTk5N0wzNi4xMjg5IDEuMzg5MTJDMzcuNDU3MSAwLjc0NjUzMiAzOSAxLjcxNDA2IDM5IDMuMTg5NDdWMjQuODEwNUMzOSAyNi4yODU5IDM3LjQ1NzEgMjcuMjUzNSAzNi4xMjg5IDI2LjYxMDlMMTMuNzg1NSAxNS44MDAzQzEyLjI4MDMgMTUuMDcyMSAxMi4yODAzIDEyLjkyNzkgMTMuNzg1NSAxMi4xOTk3WiIgZmlsbD0idXJsKCNwYWludDBfcmFkaWFsXzMxMF8xMjkpIi8%2BCjxkZWZzPgo8cmFkaWFsR3JhZGllbnQgaWQ9InBhaW50MF9yYWRpYWxfMzEwXzEyOSIgY3g9IjAiIGN5PSIwIiByPSIxIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgZ3JhZGllbnRUcmFuc2Zvcm09InRyYW5zbGF0ZSgxNi41NzAxIDE0KSBzY2FsZSgxOS44NjQxIDE5LjgzODMpIj4KPHN0b3Agb2Zmc2V0PSIwLjMwMTA1NiIgc3RvcC1vcGFjaXR5PSIwIi8%2BCjxzdG9wIG9mZnNldD0iMSIvPgo8L3JhZGlhbEdyYWRpZW50Pgo8L2RlZnM%2BCjwvc3ZnPgo%3D)](https://gitbutler.com/) [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0) [![GitHub Sponsors](https://img.shields.io/github/sponsors/damonlynch?logo=GitHub%20Sponsors&style=social)](https://github.com/sponsors/damonlynch)
+Cross-platform C++20 / Qt6 implementation of Rapid Photo Downloader. The original Python/Qt5 implementation is preserved in [`python/`](python/README.md).
 
-Rapid Photo Downloader is a Linux desktop application that imports photos and videos from cameras, phones, memory cards, and other devices at high speed. It is written by a [photographer](https://damonlynch.net) for professional and amateur photographers.
+## Build, test, run
 
-![Main window screenshot](.github/mainwindow.png)
+Requires Qt 6.4+ and a C++20 compiler. On Linux, libgphoto2 is linked automatically when found via pkg-config.
 
-> **C++/Qt6 port:** this fork also contains a native cross-platform C++20/Qt6 rewrite in [`cpp/`](cpp/README.md) for Windows, macOS and Linux (Linux AppImage/.deb/CPack packaging included, plus Windows Inno Setup and macOS DMG scripts and GitHub Actions).
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
 
-## Personal Note From the Developer
+./build/rapid-photo-downloader                          # Qt6 Widgets desktop app
+./build/rpd-cli --list                                  # discovered volumes + cameras
+./build/rpd-cli --scan /path/to/card --all              # scan folder (or gphoto2:// URI)
+./build/rpd-cli --download /path/to/card --dest ~/Pictures/rpd --verify-md5
+```
 
-This project has only ever had one software developer. My ability to work on the project is affected by my having Long Covid. If you notice slow progress in responding to pull requests and issues, my health is the most likely reason. Sorry about that.
+## What works vs what is platform-verified
 
-## User Survey
+| Area | Source | Linux | macOS | Windows |
+|---|---|---|---|---|
+| Mounted volume / card / folder | `src/source/filesystemsource.cpp` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| PTP camera via libgphoto2 | `src/source/gphotosource.cpp` | **Built + tested** (live hardware open + error path) | off | off |
+| MTP / iOS via WPD (COM) | `src/source/wpdsource.cpp` | n/a | n/a | **Built + tested** (CI MinGW UCRT64); hardware run not verified |
+| Camera / iPhone via ImageCaptureCore | `src/source/icdevicesource.mm` | n/a | **Built + tested** (CI macOS); hardware run not verified | n/a |
+| Linux iOS via libimobiledevice/ifuse | `src/core/iosutils.*` | **Built + tested** | off | off |
+| WSL2 drives, iOS FUSE, UDisks auto-mount | `src/core/wslutils.*`, `iosutils.*`, `automount.*` | **Built + tested** (unit + WSL dialog smoke) | n/a | n/a |
+| Naming engine (`generatename.py` port) | `src/core/namegenerator.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Download/rename pipeline (`renameandmovefile.py` port) | `src/core/downloader.*` | **Built + tested** (end-to-end) | **Built + tested** (CI) | **Built + tested** (CI) |
+| Metadata (`metadataphoto.py`, `metadataexiftool.py`, `metadatavideo.py`) | `src/core/metadata.*`, `src/core/exiftoolprocess.*` | **Built + tested** (Exiv2 + MediaInfo + ExifTool batch) | **Built + tested** (CI) | **Built + tested** (CI) |
+| Preferences & downloads-today (`preferences.py`) | `src/core/preferences.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Download history (`rpdsql.py` `DownloadedSQL`) | `src/core/history.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| RAW+JPEG sync (`SyncRawJpeg`) | `src/core/syncrawjpeg.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Backup pipeline (`backupfile.py`) | `src/core/backup.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Thumbnails & caches (`cache.py`, `thumbnailextractor.py`, `heif.py`) | `src/core/cache.*`, `src/core/thumbnailer.*` | **Built + tested** (Exiv2 previews, LibRaw, libheif, Qt6 Multimedia video frames, SQLite+FDO caches) | **Built + tested** (CI) | **Built + tested** (CI) |
+| Scan enrichment (`scan.py` metadata/history) | `src/core/scanner.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| App orchestration (`rapid.py` / `copyfiles.py` core flow) | `src/core/controller.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Timeline grouping (`proximity.py`) & folder previews (`folderspreview.py`) | `src/core/proximity.*`, `src/core/folderspreview.*` | **Built + tested** | **Built + tested** (CI) | **Built + tested** (CI) |
+| Desktop GUI (`rapid.py` window + `ui/*.py`) | `src/ui/*` (`rapid-photo-downloader`) | **Built + run under Xvfb** (scan, thumbnails, download, backup, history verified end-to-end; see screenshots test) | **Built + tested** (CI) | **Built + tested** (CI) |
+| CLI options (`argumentsparse.py`) | `src/ui/main.cpp` + `rpd-cli` | **Built + tested** (`--version`, `--detailed-version`, `--extensions`, `--reset`, `--forget-remembered-files`, `--delete-thumbnail-cache`, `--camera-info`, destination/backup/renaming overrides, positional path) | **Built + tested** (CI) | **Built + tested** (CI) |
+| Logging, single-instance lock, gettext→.qm translations | `src/ui/main.cpp`, `CMakeLists.txt` | **Built** (`.po` files compile to `.qm` via `lrelease`) | Same pipeline | Same pipeline |
 
-If you have any experience with Rapid Photo Downloader at all, including if you no longer use it, please join thousands of others by taking this survey:
+Verified on Linux with GCC and Clang, plus ASan/UBSan on all tests. GitHub Actions builds and tests Linux, Windows (UCRT64 MinGW), and macOS targets and packages `.AppImage`/`.deb`/tarball, `.zip`/Inno Setup installer, and `.dmg`. Live hardware paths (WSL2, iOS `ifuse`, UDisks/UDev hotplug, Windows WPD, macOS ImageCaptureCore) still need runtime verification on real devices.
 
-[Survey of past, current, and potential users](https://survey.rapidphotodownloader.com/)
+## Naming and download pipeline (ports)
 
-The responses are already making a real difference to the program’s future development. The program collects no analytics whatsoever, so a survey like this is truly helpful. Thank you in advance.
+### `NameGenerator` (`src/core/namegenerator.h/.cpp`) — port of `generatename.py`
 
-## Program Features
+- Preference tokens mirror `generatenameconfig.py`: `NamePrefs::DateTime`, `Metadata`, `Filename`, `Sequences`, `Text`, `JobCode`, separator, date formats (`YYYYMMDD`, `YYYY-MM-DD`, `Month (full)`, ...), metadata tokens (aperture, ISO, exposure time alternative format, focal length, camera make/model, short/hyphenated short camera model, serial, shutter count padding, file number folder/all, owner, artist, copyright; video codec/width/height/fps/length), sequence tokens and padding, case options, extension case.
+- Defaults match `preferences.py`: photo/video subfolder `YYYY/YYYYMMDD`, rename original base name, extension lowercase.
+- Ports `filter_strip_characters`, subfolder character cleanup, `truncate_before_unwanted_subfolder_component`, `letters()`, exposure-time alternative formatting, and `generate_short_camera_model()` (tested against the Python implementation, including its real output where the old doctest differs).
+- Missing metadata is reported through `GenerationProblem` and falls back to modification time where the Python code does.
 
-- Rename photos and videos with meaningful filenames you specify.
-- Download vast numbers of photos and videos with minimum fuss.
-- Back up photos and videos as they are downloaded.
-- Downloads from and backs up to multiple devices simultaneously.
-- Easy to configure and use.
-- Configure program preferences without the need for complicated codes.
-- Automate common tasks, such as unmounting a memory card when the download is complete.
+### `Downloader` (`src/core/downloader.h/.cpp`) — port of `renameandmovefile.py`
 
-[Read more about its features at the program website](https://damonlynch.net/rapid/features.html).
+- Sorts by modification time, downloads main file + sidecars (`THM`, audio, `.XMP`, `.LOG`) to a temporary folder under the destination using `DeviceSource::download()`, then generates subfolder/filename and moves them into place.
+- Conflict resolution: `Skip` (fails with "File already exists") or `AddIdentifier` (`_1`, `_2`, ... appended to base name, result marked warning).
+- Moves sidecars with matching base name and extension-case preference.
+- Advances session/letter/stored/downloads-today sequence state only on successful move; wraps stored number at Qt's max int.
+- Optional `MetadataProvider` callback supplies `FileMetadata` for the downloaded temp file (default empty -> mtime fallback). This is the seam where Exiv2/ExifTool metadata extraction plugs in.
+- Failed/cancelled downloads leave no partial destination files (`QSaveFile` + temp dir cleanup) and never advance sequence numbers.
 
-## Documentation
+Ported alongside: metadata extraction (`MetadataReader`), `DownloadedSQL` history, `Preferences`/QSettings and `DownloadsTodayTracker`, `SyncRawJpeg`, `BackupManager`, `Thumbnailer` + `ThumbnailCacheSql` + FDO caches, `Scanner` and `AppCore` orchestration.
 
-[Full documentation is available at the program website](https://damonlynch.net/rapid/documentation/).
+**Desktop GUI** (`src/ui/`): faithful recreation of the original Python app's layout, palette and widgets using the original Fusion light/dark palettes (`ui/theme.*`) and the project's own SVG icons and thumbnail artwork (`assets/`, embedded via `resources.qrc`): top bar with source selector, blue pill Download button and menu button; rotated Timeline and Destination/Rename/Job Code/Back Up tabs; QPanelView headers; Devices/This Computer toggle switches; painted storage-use bars and stats; dark timeline cells with slider; destination folder trees with provisional-subfolder previews; original pale-gray thumbnail cards with checkboxes and extension badges; backup panel with projected storage row and options; and the Show/Sort/Select All control row with status bar progress. Newly detected cameras/devices are checked and scanned automatically, showing a header spinner, "Probing..." row, "Scanning …" status message and the indeterminate status-bar progress bar like the original; thumbnail generation reports determinate progress and completion returns to the marked-file summary. Existing media in the configured photo/video destination folders is imported into the download history so previously downloaded camera files are recognised, and camera/phone preview thumbnails are fetched and cached for the grid along with local Exiv2/LibRaw/libheif/Qt6 Multimedia thumbnails. Theme can be set to system/light/dark in Preferences → Display → Theme or with `--theme dark|light|system`; dark mode uses the original KDE-style dark Fusion palette. Also includes device polling/source panel, "This Computer" folder source, background Exiv2/LibRaw/libheif/Qt6 Multimedia thumbnail generation, timeline grouped by time proximity (adjustable slider), planned-subfolder preview (creates/cleans provisional folders), destination/job-code/rename/backup panels, preferences dialog (all main preference tabs plus language selector, cache delete/optimize and history maintenance), token-based name editor with custom preset saving, error log and about/tip dialogs, menu (preferences, error log, clear completed downloads, help, tip of the day, problem report, donation, translate, about, quit), progress/cancel with ETA, automatic download at startup/insertion and auto-exit options, single-instance lock, rotating file logging in `<cache>/rapid-photo-downloader/log/`, SIGINT/SIGTERM cleanup for provisional folders, translated UI loading converted `.qm` files, app icon lookup, and desktop/icon/translation CMake install rules.
 
-## Program Design
+Remaining work: runtime verification of hardware/OS integrations (WSL2, iOS `ifuse`, UDisks/UDev, Windows WPD, macOS ImageCaptureCore) and signing/notarization of distribution packages. Linux GUI is tested under Xvfb; Linux AppImage/.deb/tarball, Windows ZIP/installer, and macOS DMG are built by CI.
 
-Rapid Photo Downloader is coded in Python. To get the best performance using Python on modern multi-core computers, the program uses multiple OS-level processes that communicate with each other using the messaging library [0MQ](https://zeromq.org/).
+## `DeviceSource` contract
 
-[Learn more about the program's architecture](https://damonlynch.net/rapid/design.html).
+- **Synchronous, plain C++ (not QObject).** Call from `QThreadPool` worker threads. A single `DeviceSource` instance is used by one thread at a time (USB/PTP sessions are stateful). macOS marshals ImageCaptureCore calls onto the main thread internally and pumps the main run loop while waiting.
+- **`scan()` is implemented once on the base class** — backends only supply `listFiles()` returning raw `RemoteFile` entries and `readChunk()` for byte ranges. Shared logic applies `ScanOptions`, drops zero-byte files, classifies `FileKind`/`ExtensionType`, and attaches `.xmp`, `.wav`/`.mp3`, `.log`, and video-only `.thm` sidecars by folder + base name.
+- **`download()` streams chunks into an atomic `QSaveFile`** with exact byte-count verification, streaming MD5, `mtime` preservation, and cleanup on cancel/error. Virtual for backends needing direct file downloads.
+- **`supportsPartialRead()`** replaces Python's `entire_photo_required` / `entire_video_required`: all three backends support ranged reads (libgphoto2 `gp_camera_file_read`, WPD `IStream`, ImageCaptureCore `requestReadDataAtOffset:length:`).
+- **URIs:** `file://...`, `gphoto2://<portEnc>/<modelEnc>`, `wpd://<pnpIdEnc>`, `icdevice://<uuidEnc>`.
 
-## Issue Reporting
+## Packaging
 
-Report new issues on the [developer's GitHub repository](https://github.com/damonlynch/rapid-photo-downloader/issues).
+Linux artifacts (already built in `dist/`):
 
-## Releases
+```sh
+# Self-contained AppImage (requires a release build + linuxdeploy with appimage output plugin)
+PATH=/path/to/linuxdeploy/bin:$PATH ./packaging/linux/build_appimage.sh
+# -> dist/Rapid_Photo_Downloader-x86_64.AppImage
 
-Releases are now hosted on the project's [GitHub repository](https://github.com/damonlynch/rapid-photo-downloader/releases). Project releases were historically hosted on the [project's Launchpad repository](https://launchpad.net/rapid/+download).
+# Debian/Ubuntu .deb (uses ar/tar, no dpkg-dev required)
+./packaging/linux/build_deb.sh
+# -> dist/rapid-photo-downloader-cpp_0.9.38~a1.dev1_amd64.deb
 
-## Internationalization
+# CPack tarball
+cd build && cpack -G TGZ
+```
 
-The project had historically been translated using the translation service provided by [Launchpad](https://launchpad.net/rapid/+download). This is no longer used. A replacement service will be announced in the future.
+> Note: the distro-packaged `linuxdeploy` in some rolling distros bundles an old `strip`
+> that cannot handle `.relr.dyn` sections; download the continuous linuxdeploy AppImage
+> into a directory and prepend it to `PATH` (as the GitHub workflow does).
 
-## Support
+Windows/macOS packaging scripts live in `packaging/` and are wired into
+`.github/workflows/cpp-build.yml`:
 
-Get support at the [Pixls.us discussion forum](https://discuss.pixls.us/).
+- `packaging/windows/bundle_msys2.sh` stages the executable, Qt/MSYS DLLs, plugins and
+  translations and creates a portable ZIP; `packaging/windows/rpd.iss` builds the Inno
+  Setup installer (`ISCC.exe /DStagedDir=... rpd.iss`).
+- `packaging/macos/build_dmg.sh` runs `macdeployqt`, generates the `.icns`, ad-hoc signs
+  the app and creates the drag-and-drop DMG.
 
-## Installation
+## Platform backend details
 
-Install the program using your Linux distribution's standard tools, e.g., apt, dnf, or zypper.
+- **Linux `GPhotoSource`:** libgphoto2 C API port of `camera.py` folder discovery (`foldersToScan`, `PRIVATE`/`MP_ROOT`, nested `SLOT 1` fallback), file listing/info, chunked reads. If a phone/camera is mounted by GVFS/KIO, `gp_camera_init` returns `GP_ERROR_IO_USB_CLAIM`; the device controller still needs the GIO unmount hook (or user prompt) before opening, as Python does in `devices.py`.
+- **Windows `WpdSource`:** COM `IPortableDeviceManager::GetDevices` discovery (two-call pattern), `IPortableDevice::Open` with client info, recursive `EnumObjects`, batched property reads, folder skipping, `IStream` range reads. Uses `INITGUID` in this TU instead of linking `PortableDeviceGuids.lib`. Needs a real Windows build + device test.
+- **macOS `IcDeviceSource`:** `ICDeviceBrowser` discovery filtered to cameras (covers iPhones too, no macFUSE), block API session open/close, content catalog walk (`contents` with `mediaFiles` fallback, plus native `sidecarFiles`), byte-range reads via `requestReadDataAtOffset:length:completion:`. Must run on a process with a Cocoa run loop (normal Qt GUI app qualifies; a bare CLI will stall when pumping the main run loop).
 
-Ubuntu users can install [the latest version using the project PPA](https://damonlynch.net/rapid/download.html).
+## Layout
 
-The program is currently not available as a Snap or flatpak because to interact with cameras it requires being able to break out of the confinement Snap and flatpak enforce. This may change in future if there are workarounds for this confinement.
+```
+.
+├── CMakeLists.txt
+├── src/
+│   ├── ui/
+│   │   ├── mainwindow.h/.cpp        # main window, worker threads, orchestration
+│   │   ├── panels.h/.cpp            # source/destination/rename/backup/job code panels
+│   │   ├── timelinepanel.h/.cpp     # proximity timeline
+│   │   ├── preferencesdialog.h/.cpp # preferences dialog
+│   │   ├── nameeditor.h/.cpp        # token-based naming rule editor
+│   │   └── main.cpp                 # GUI entry point + CLI argument handling
+│   ├── core/
+│   │   ├── result.h
+│   │   ├── filetypes.h/.cpp
+│   │   ├── devicesource.h/.cpp
+│   │   ├── devicefactory.h/.cpp
+│   │   ├── namegenerator.h/.cpp     # generatename.py + generatenameconfig.py port
+│   │   ├── downloader.h/.cpp        # renameandmovefile.py pipeline port
+│   │   ├── exiftoolprocess.h/.cpp   # batch-mode ExifTool via QProcess
+│   │   ├── metadata.h/.cpp          # Exiv2 + MediaInfo + ExifTool metadata
+│   │   ├── history.h/.cpp           # DownloadedSQL (QtSql)
+│   │   ├── preferences.h/.cpp       # QSettings Preferences + DownloadsTodayTracker
+│   │   ├── syncrawjpeg.h/.cpp       # SyncRawJpeg
+│   │   ├── backup.h/.cpp            # backupfile.py port
+│   │   ├── cache.h/.cpp             # ThumbnailCacheSql + FDO caches
+│   │   ├── thumbnailer.h/.cpp       # thumbnail extraction (Exiv2/LibRaw/libheif/Qt6 Multimedia)
+│   │   ├── scanner.h/.cpp           # scan.py enrichment (metadata + history)
+│   │   └── controller.h/.cpp        # AppCore headless orchestration
+│   ├── source/
+│   │   ├── filesystemsource.*
+│   │   ├── gphotosource.*
+│   │   ├── wpdsource.*
+│   │   └── icdevicesource.*         # pure C++ header + Objective-C++ .mm
+│   └── cli/main.cpp
+├── tests/
+│   ├── test_core.cpp                # filetypes, scan/sidecars, download guards
+│   └── test_download.cpp            # naming tokens + end-to-end downloader tests
+├── assets/                          # icons, thumbnails, tips and splash artwork
+├── packaging/                       # Linux/Windows/macOS packaging scripts
+└── python/                          # legacy Python/Qt5 implementation (data/ and po/ also used by the C++ build)
+```
 
-To install from source, advanced users can consult [INSTALL.md](INSTALL.md). You will need to manually copy and source code and `.desktop` file from the resulting tarball to appropriate locations on your system. See the [Release notes](RELEASE_NOTES.md) for limited guidance.
-
-## License
-
-[GPL3 or later](https://choosealicense.com/licenses/gpl-3.0/).

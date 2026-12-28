@@ -3,11 +3,30 @@ name: C++/Qt6 port build & packages
 on:
   push:
     paths:
-      - 'cpp/**'
+      - 'CMakeLists.txt'
+      - 'resources.qrc'
+      - 'LICENSE'
+      - 'src/**'
+      - 'assets/**'
+      - 'tests/**'
+      - 'cmake/**'
+      - 'packaging/**'
+      - 'python/data/**'
+      - 'python/po/**'
       - '.github/workflows/cpp-build.yml'
   pull_request:
     paths:
-      - 'cpp/**'
+      - 'CMakeLists.txt'
+      - 'resources.qrc'
+      - 'LICENSE'
+      - 'src/**'
+      - 'assets/**'
+      - 'tests/**'
+      - 'cmake/**'
+      - 'packaging/**'
+      - 'python/data/**'
+      - 'python/po/**'
+      - '.github/workflows/cpp-build.yml'
   workflow_dispatch:
 
 jobs:
@@ -25,12 +44,12 @@ jobs:
             libfuse2 fuse libxcb-cursor0 libxkbcommon-x11-0
       - name: Configure, build and test
         run: |
-          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build cpp/build
-          ctest --test-dir cpp/build --output-on-failure
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
       - name: Build portable tarball
         run: |
-          cd cpp/build && cpack -G TGZ
+          cd build && cpack -G TGZ
       - name: Build AppImage
         run: |
           cd /tmp
@@ -46,16 +65,16 @@ jobs:
           chmod +x /tmp/ldbin/linuxdeploy
           export PATH="/tmp/ldbin:$PATH"
           cd "$GITHUB_WORKSPACE"
-          ./cpp/packaging/linux/build_appimage.sh
-          ./cpp/packaging/linux/build_deb.sh
+          ./packaging/linux/build_appimage.sh
+          ./packaging/linux/build_deb.sh
       - name: Upload Linux packages
         uses: actions/upload-artifact@v4
         with:
           name: rapid-photo-downloader-linux-x86_64
           path: |
-            cpp/dist/Rapid_Photo_Downloader-x86_64.AppImage
-            cpp/dist/*.deb
-            cpp/build/dist/*.tar.gz
+            dist/Rapid_Photo_Downloader-x86_64.AppImage
+            dist/*.deb
+            build/dist/*.tar.gz
 
   windows:
     runs-on: windows-latest
@@ -77,13 +96,13 @@ jobs:
             mingw-w64-ucrt-x86_64-libraw
       - name: Configure, build and test
         run: |
-          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build cpp/build
-          ctest --test-dir cpp/build --output-on-failure
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
       - name: Stage Windows bundle
         run: |
-          ./cpp/packaging/windows/bundle_msys2.sh
-          cd cpp/build && cpack -G ZIP
+          ./packaging/windows/bundle_msys2.sh
+          cd build && cpack -G ZIP
       - name: Install Inno Setup
         shell: powershell
         run: choco install innosetup --no-progress -y
@@ -91,16 +110,16 @@ jobs:
         shell: powershell
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
-            "/DStagedDir=$PWD\cpp\dist\win\Rapid Photo Downloader" `
-            "cpp\packaging\windows\rpd.iss"
+            "/DStagedDir=$PWD\dist\win\Rapid Photo Downloader" `
+            "packaging\windows\rpd.iss"
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: rapid-photo-downloader-windows-x86_64
           path: |
-            cpp/dist/win/*.zip
-            cpp/dist/win/*.exe
-            cpp/build/dist/*.zip
+            dist/win/*.zip
+            dist/win/*.exe
+            build/dist/*.zip
 
   macos:
     runs-on: macos-15
@@ -112,16 +131,16 @@ jobs:
           brew link --force qt || true
       - name: Configure, build and test
         run: |
-          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
-          cmake --build cpp/build
-          ctest --test-dir cpp/build --output-on-failure
+          cmake --build build
+          ctest --test-dir build --output-on-failure
       - name: Build DMG
         run: |
           export MACDEPLOYQT="$(brew --prefix qt)/bin/macdeployqt"
-          ./cpp/packaging/macos/build_dmg.sh
+          ./packaging/macos/build_dmg.sh
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
           name: rapid-photo-downloader-macos
-          path: cpp/dist/*.dmg
+          path: dist/*.dmg

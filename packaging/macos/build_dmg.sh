@@ -4,14 +4,14 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-BUILD_DIR="${BUILD_DIR:-$ROOT/cpp/build}"
-DIST_DIR="${DIST_DIR:-$ROOT/cpp/dist}"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+DIST_DIR="${DIST_DIR:-$ROOT/dist}"
 APP_NAME="Rapid Photo Downloader"
 APP="$BUILD_DIR/rapid-photo-downloader.app"
 STAGE="$DIST_DIR/dmg"
 
-cmake -S "$ROOT/cpp" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD_DIR"
 ctest --test-dir "$BUILD_DIR" --output-on-failure
 
@@ -34,7 +34,7 @@ if [ -d "$BUILD_DIR/translations" ]; then
 fi
 
 # Application icon.
-ICON_SRC="$ROOT/data/icons/512x512/apps/rapid-photo-downloader.png"
+ICON_SRC="$ROOT/python/data/icons/512x512/apps/rapid-photo-downloader.png"
 if [ -f "$ICON_SRC" ]; then
     ICONSET="$BUILD_DIR/rpd.iconset"
     rm -rf "$ICONSET"

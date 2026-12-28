@@ -5,13 +5,13 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-BUILD_DIR="${BUILD_DIR:-$ROOT/cpp/build}"
-DIST_DIR="${DIST_DIR:-$ROOT/cpp/dist}"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+DIST_DIR="${DIST_DIR:-$ROOT/dist}"
 APPDIR="$DIST_DIR/AppDir"
 
 if [ ! -x "$BUILD_DIR/rapid-photo-downloader" ]; then
-    cmake -S "$ROOT/cpp" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build "$BUILD_DIR"
 fi
 
@@ -20,7 +20,7 @@ QT_PLUGINS_SRC="${QT_PLUGIN_DIR:-$("$QMAKE_BIN" -query QT_INSTALL_PLUGINS)}"
 DESKTOP_FILE="$BUILD_DIR/net.damonlynch.RapidPhotoDownloader.desktop"
 if [ ! -f "$DESKTOP_FILE" ]; then
     # Generate the cleaned desktop file if it was not built yet.
-    cmake -S "$ROOT/cpp" -B "$BUILD_DIR" >/dev/null
+    cmake -S "$ROOT" -B "$BUILD_DIR" >/dev/null
     cmake --build "$BUILD_DIR" --target rpd_desktop_file >/dev/null
 fi
 
@@ -59,7 +59,7 @@ Prefix=..
 Plugins=plugins
 EOF
 
-ICON_FILE="$ROOT/data/icons/256x256/apps/rapid-photo-downloader.png"
+ICON_FILE="$ROOT/python/data/icons/256x256/apps/rapid-photo-downloader.png"
 mkdir -p "$DIST_DIR"
 cd "$DIST_DIR"
 

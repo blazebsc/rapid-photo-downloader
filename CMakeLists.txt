@@ -172,7 +172,7 @@ endif()
 
 # Convert the existing gettext .po translations to Qt .qm files when lrelease is available.
 find_program(LRELEASE_EXECUTABLE NAMES lrelease lrelease-qt6)
-file(GLOB RPD_PO_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../po/*.po")
+file(GLOB RPD_PO_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/python/po/*.po")
 if(LRELEASE_EXECUTABLE AND RPD_PO_FILES)
     set(RPD_TRANSLATIONS_DIR "${CMAKE_CURRENT_BINARY_DIR}/translations")
     set(RPD_QM_FILES)
@@ -197,12 +197,12 @@ endif()
 
 # Resource/packaging install rules and built-in icon lookup during development.
 target_compile_definitions(rapid-photo-downloader PRIVATE
-    RPD_SOURCE_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../data")
+    RPD_SOURCE_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/python/data")
 include(GNUInstallDirs)
 install(TARGETS rapid-photo-downloader
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     BUNDLE DESTINATION .)
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../data/icons/"
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/python/data/icons/"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor")
 if(UNIX)
     configure_file(
@@ -213,10 +213,10 @@ if(UNIX)
     add_custom_command(
         OUTPUT "${RPD_DESKTOP_FILE}"
         COMMAND "${CMAKE_COMMAND}"
-                "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/../data/net.damonlynch.RapidPhotoDownloader.desktop.in"
+                "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/python/data/net.damonlynch.RapidPhotoDownloader.desktop.in"
                 "-DOUTPUT=${RPD_DESKTOP_FILE}"
                 -P "${CMAKE_CURRENT_BINARY_DIR}/clean_desktop.cmake"
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../data/net.damonlynch.RapidPhotoDownloader.desktop.in"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/python/data/net.damonlynch.RapidPhotoDownloader.desktop.in"
         VERBATIM)
     add_custom_target(rpd_desktop_file ALL DEPENDS "${RPD_DESKTOP_FILE}")
     add_dependencies(rapid-photo-downloader rpd_desktop_file)
@@ -240,7 +240,7 @@ if(WIN32)
     set(CPACK_NSIS_DISPLAY_NAME "Rapid Photo Downloader")
     set(CPACK_NSIS_PACKAGE_NAME "Rapid Photo Downloader")
     set(CPACK_NSIS_EXECUTABLES_DIRECTORY ".")
-    set(CPACK_NSIS_MUI_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../data/icons/256x256/apps/rapid-photo-downloader.png")
+    set(CPACK_NSIS_MUI_ICON "${CMAKE_CURRENT_SOURCE_DIR}/python/data/icons/256x256/apps/rapid-photo-downloader.png")
 elseif(APPLE)
     set(CPACK_GENERATOR "DragNDrop;TGZ")
     set(CPACK_DMG_VOLUME_NAME "Rapid Photo Downloader")

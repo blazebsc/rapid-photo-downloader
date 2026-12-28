@@ -3,15 +3,15 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-BUILD_DIR="${BUILD_DIR:-$ROOT/cpp/build}"
-DIST_DIR="${DIST_DIR:-$ROOT/cpp/dist}"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+DIST_DIR="${DIST_DIR:-$ROOT/dist}"
 VERSION="0.9.38a1.dev1"
 DEB_VERSION="0.9.38~a1.dev1"
 PKG_DIR="$DIST_DIR/deb/rapid-photo-downloader_${DEB_VERSION}_amd64"
 
 if [ ! -x "$BUILD_DIR/rapid-photo-downloader" ]; then
-    cmake -S "$ROOT/cpp" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build "$BUILD_DIR"
 fi
 

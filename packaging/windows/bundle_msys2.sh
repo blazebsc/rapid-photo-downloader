@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Stages a portable Windows build from an MSYS2 MINGW64 build tree, copying Qt/MSYS
 # runtime DLLs and plugins next to rapid-photo-downloader.exe.
-# Run inside an MSYS2 MINGW64 shell after building cpp/build.
+# Run inside an MSYS2 MINGW64 shell after building build/.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-BUILD_DIR="${BUILD_DIR:-$ROOT/cpp/build}"
-DIST_DIR="${DIST_DIR:-$ROOT/cpp/dist/win}"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+DIST_DIR="${DIST_DIR:-$ROOT/dist/win}"
 STAGE="$DIST_DIR/Rapid Photo Downloader"
 
 rm -rf "$STAGE"
