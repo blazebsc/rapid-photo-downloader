@@ -27,5 +27,35 @@
     <file>assets/thumbnail/download-pending.svg</file>
     <file>assets/thumbnail/photo.svg</file>
     <file>assets/thumbnail/video.svg</file>
-  </qresource>
+      <file>assets/tips/backup.png</file>
+    <file>assets/tips/commandline.png</file>
+    <file>assets/tips/customdate.png</file>
+    <file>assets/tips/defaultdownloaddirectory.png</file>
+    <file>assets/tips/deviceshidden.png</file>
+    <file>assets/tips/did-you-know.svg</file>
+    <file>assets/tips/downloaded.png</file>
+    <file>assets/tips/downloadsubfolders.png</file>
+    <file>assets/tips/downloadwhereandrename.png</file>
+    <file>assets/tips/errorreport.png</file>
+    <file>assets/tips/errorreporticon.png</file>
+    <file>assets/tips/jobcodehint.png</file>
+    <file>assets/tips/jobcodes.png</file>
+    <file>assets/tips/markall.png</file>
+    <file>assets/tips/markmany.png</file>
+    <file>assets/tips/marksingle.png</file>
+    <file>assets/tips/multipledevices.png</file>
+    <file>assets/tips/photoeditordefault.png</file>
+    <file>assets/tips/previouslydownloaded.png</file>
+    <file>assets/tips/renameoptions.png</file>
+    <file>assets/tips/subfoldergeneration.png</file>
+    <file>assets/tips/subfoldergenerationext.png</file>
+    <file>assets/tips/subfoldermenu.png</file>
+    <file>assets/tips/thumbnailsort.png</file>
+    <file>assets/tips/timeline.png</file>
+    <file>assets/tips/timelineadjust.png</file>
+    <file>assets/tips/timelineselect.png</file>
+    <file>assets/report/critical.svg</file>
+    <file>assets/report/error.svg</file>
+    <file>assets/report/warning.svg</file>
+</qresource>
 </RCC>

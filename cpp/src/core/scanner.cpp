@@ -68,6 +68,8 @@ ScanResult Scanner::scanDevice(DeviceSource &source, const ScanOptions &options,
     scan.deviceUri = info.uri;
     scan.deviceDisplayName = info.displayName;
     scan.deviceKind = info.kind;
+    scan.capacityBytes = info.capacityBytes;
+    scan.freeBytes = info.freeBytes;
 
     auto raw = source.scan(options, cancelled);
     if (!raw.ok()) {

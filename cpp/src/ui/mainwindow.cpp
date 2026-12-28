@@ -3,7 +3,11 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QAbstractButton>
 #include <QCheckBox>
+#include <QClipboard>
+#include <QComboBox>
+#include <QFormLayout>
 #include <QCloseEvent>
 #include <QColor>
 #include <QCryptographicHash>
@@ -63,6 +67,7 @@
 #include "core/exiftoolprocess.h"
 #include "core/history.h"
 #include "core/preferences.h"
+#include "ui/dialogs.h"
 #include "ui/originalwidgets.h"
 #include "ui/panels.h"
 #include "ui/preferencesdialog.h"
@@ -253,6 +258,8 @@ MainWindow::MainWindow(const AppCore::Options &options, QWidget *parent)
     setupUi();
     setupMenus();
     applyThemeFromPrefs();
+    sourcePanel_->setShowSystemFolders(core_.prefs().showSystemFolders());
+    destinationPanel_->setShowSystemFolders(core_.prefs().showSystemFolders());
 
     QSettings settings(QStringLiteral("Rapid Photo Downloader"),
                        QStringLiteral("Rapid Photo Downloader"));
@@ -285,6 +292,16 @@ MainWindow::MainWindow(const AppCore::Options &options, QWidget *parent)
     progressLabel_->setText(tr("Ready"));
     updateSourceButtonLabel();
     updateSelectionSummary();
+
+    // Startup dialogs mirroring raphodo/rapid.py: Tip of the Day, survey prompt, update check.
+    if (core_.prefs().value(QStringLiteral("did_you_know_on_startup")).toBool()) {
+        QTimer::singleShot(250, this, [this]() {
+            if (!shuttingDown_)
+                showDidYouKnow();
+        });
+    }
+    scheduleSurveyPrompt();
+    launchVersionCheck(true);
 }
 
 MainWindow::~MainWindow()
@@ -399,6 +416,9 @@ void MainWindow::setupUi()
     grid_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     grid_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     grid_->setItemDelegate(new ThumbnailDelegate(grid_));
+    grid_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(grid_, &QListWidget::customContextMenuRequested, this,
+            &MainWindow::onGridContextMenu);
     centerSplitter_->addWidget(grid_);
 
     rightStack_ = new QStackedWidget(centerSplitter_);
@@ -608,6 +628,16 @@ void MainWindow::setupUi()
     connect(timelinePanel_, &TimelinePanel::filesSelected, this,
             &MainWindow::onTimelineFilesSelected);
     connect(sourcePanel_, &SourcePanel::deviceSelected, this, &MainWindow::onDeviceSelected);
+    connect(sourcePanel_, &SourcePanel::showSystemFoldersToggled, this,
+            &MainWindow::handleShowSystemFolders);
+    connect(destinationPanel_, &DestinationPanel::showSystemFoldersToggled, this,
+            &MainWindow::handleShowSystemFolders);
+    connect(jobCodePanel_, &JobCodePanel::jobCodeApplied, this,
+            [this](const QString &code) {
+                applyJobCodeToSelection(code);
+                updateFoldersPreview();
+                updateSelectionSummary();
+            });
 }
 
 void MainWindow::setupMenus()
@@ -626,6 +656,7 @@ void MainWindow::setupMenus()
     menu->addSeparator();
     menu->addAction(tr("Get Help Online..."), QKeySequence(Qt::Key_F1), this, &MainWindow::openHelp);
     menu->addAction(tr("Tip of the Day..."), this, &MainWindow::showDidYouKnow);
+    menu->addAction(tr("Check for Updates..."), this, &MainWindow::checkForUpdates);
     menu->addAction(tr("Report a Problem..."), this, &MainWindow::reportProblem);
     menu->addAction(tr("Make a Donation..."), this, &MainWindow::openDonate);
     menu->addAction(tr("Translate this Application..."), this, &MainWindow::openTranslate);
@@ -687,8 +718,16 @@ void MainWindow::refreshDevices()
     if (downloading_ || shuttingDown_ || anyScanning())
         return;
 
-    const QVector<DeviceInfo> found =
+    QVector<DeviceInfo> found =
         core_.prefs().deviceAutodetection() ? core_.discoverDevices() : QVector<DeviceInfo>{};
+    for (DeviceInfo &info : found) {
+        if (SourceEntry *s = findSource(info.uri)) {
+            if (info.capacityBytes <= 0 && s->info.capacityBytes > 0) {
+                info.capacityBytes = s->info.capacityBytes;
+                info.freeBytes = s->info.freeBytes;
+            }
+        }
+    }
     QSet<QString> foundUris;
     for (const DeviceInfo &info : found)
         foundUris.insert(info.uri);
@@ -723,6 +762,19 @@ void MainWindow::refreshDevices()
     }
     rebuildSourceIndex();
     sourcePanel_->setDevices(found);
+    // setDevices() resets card storage from discover() which lacks per-scan counts;
+    // restore scanned file/count statistics for devices that have already been scanned.
+    for (const SourceEntry &source : sources_) {
+        if (source.info.uri == thisComputerUri_)
+            continue;
+        if (source.info.capacityBytes > 0 && source.scan.ok()
+            && (source.scan.photoCount > 0 || source.scan.videoCount > 0)) {
+            sourcePanel_->setDeviceStorage(source.info.uri, source.info.capacityBytes,
+                                           source.info.freeBytes, source.scan.photoCount,
+                                           source.scan.photoSize, source.scan.videoCount,
+                                           source.scan.videoSize);
+        }
+    }
     for (const QString &uri : newUris) {
         if (SourceEntry *entry = findSource(uri))
             entry->checked = true;
@@ -896,10 +948,23 @@ void MainWindow::onScanFinished(const QString &uri, const ScanResult &result)
         return;
     }
 
+    if (result.capacityBytes > 0) {
+        source->info.capacityBytes = result.capacityBytes;
+        source->info.freeBytes = result.freeBytes;
+    }
     if (uri != thisComputerUri_) {
-        sourcePanel_->setDeviceStatus(uri, tr("%1 photos, %2 videos")
-                                               .arg(result.photoCount)
-                                               .arg(result.videoCount));
+        if (result.capacityBytes > 0) {
+            sourcePanel_->setDeviceStorage(uri, result.capacityBytes, result.freeBytes,
+                                           result.photoCount, result.photoSize,
+                                           result.videoCount, result.videoSize);
+            sourcePanel_->setDeviceStatus(uri, QString());
+        } else {
+            sourcePanel_->setDeviceStatus(uri, tr("%1 photos, %2 videos")
+                                                   .arg(result.photoCount)
+                                                   .arg(result.videoCount));
+        }
+    } else {
+        sourcePanel_->setDeviceStatus(uri, QString());
     }
     addGridEntriesForSource(uri, result);
     updateSelectionSummary();
@@ -936,6 +1001,7 @@ void MainWindow::addGridEntriesForSource(const QString &uri, const ScanResult &s
         entry.item->setData(Qt::UserRole + 10, false);
         entry.item->setData(Qt::UserRole + 11, false);
         entry.item->setData(Qt::UserRole + 14, sf.previouslyDownloaded);
+        entry.item->setData(rpd::JobCodeRole, sf.jobCode);
         const QString placeholder = sf.file.kind == FileKind::Video
                                         ? QStringLiteral(":/assets/thumbnail/video.svg")
                                         : QStringLiteral(":/assets/thumbnail/photo.svg");
@@ -954,6 +1020,7 @@ void MainWindow::addGridEntriesForSource(const QString &uri, const ScanResult &s
         const int index = gridEntries_.size();
         gridEntries_.push_back(entry);
         gridIndexByKey_.insert(gridKey(uri, sf.file.sourcePath()), index);
+        entry.item->setData(Qt::UserRole, index);
         grid_->addItem(entry.item);
 
         // Local files can be thumbnailed immediately; remote camera files fetch previews.
@@ -1527,6 +1594,8 @@ void MainWindow::updateSelectionSummary()
         sourcePanel_->setMarkedStats(checkedPhotos, photoBytes, checkedVideos, videoBytes);
     if (destinationPanel_)
         destinationPanel_->setMarkedStats(checkedPhotos, photoBytes, checkedVideos, videoBytes);
+    if (backupPanel_)
+        backupPanel_->setMarkedStats(checkedPhotos, photoBytes, checkedVideos, videoBytes);
 
     if (downloadButton_) {
         downloadButton_->setEnabled(!downloading_ && checkedTotal > 0);
@@ -1553,9 +1622,13 @@ QVector<MainWindow::DownloadTask> MainWindow::selectedTasks() const
         if (index < 0) {
             index = tasks.size();
             taskIndex.insert(uri, index);
-            tasks.append({uri, {}});
+            DownloadTask task;
+            task.uri = uri;
+            tasks.append(task);
         }
         tasks[index].files.append(entry.file.file);
+        if (!entry.file.jobCode.isEmpty())
+            tasks[index].fileJobCodes.insert(entry.file.file.sourcePath(), entry.file.jobCode);
     }
     return tasks;
 }
@@ -1586,6 +1659,50 @@ void MainWindow::startDownload()
 {
     if (downloading_)
         return;
+    bool needJobCode = false;
+    for (const GridEntry &entry : gridEntries_) {
+        if (!entry.item || entry.item->isHidden() || entry.downloaded)
+            continue;
+        if (entry.item->checkState() != Qt::Checked)
+            continue;
+        if (entry.file.jobCode.isEmpty()
+            && core_.prefs().fileTypeUsesJobCode(
+                entry.file.file.kind == FileKind::Video ? 1 : 0)) {
+            needJobCode = true;
+            break;
+        }
+    }
+    QString jobCode = jobCodePanel_ ? jobCodePanel_->currentJobCode() : QString();
+    if (jobCode.isEmpty())
+        jobCode = core_.prefs().mostRecentJobCode();
+    if (needJobCode) {
+        if (!askJobCode(true, &jobCode))
+            return;
+        const bool remember =
+            core_.prefs().value(QStringLiteral("remember_job_code")).toBool();
+        for (GridEntry &entry : gridEntries_) {
+            if (!entry.item || entry.item->isHidden() || entry.downloaded)
+                continue;
+            if (entry.item->checkState() != Qt::Checked || !entry.file.jobCode.isEmpty())
+                continue;
+            if (!core_.prefs().fileTypeUsesJobCode(
+                    entry.file.file.kind == FileKind::Video ? 1 : 0)) {
+                continue;
+            }
+            entry.file.jobCode = jobCode;
+            entry.item->setData(rpd::JobCodeRole, jobCode);
+        }
+        if (remember && !jobCode.isEmpty()) {
+            QStringList codes = core_.prefs().jobCodes();
+            codes.removeAll(jobCode);
+            codes.prepend(jobCode);
+            core_.prefs().setValue(QStringLiteral("job_codes"), codes);
+            core_.prefs().sync();
+            if (jobCodePanel_)
+                jobCodePanel_->refreshFromPrefs();
+        }
+    }
+
     const QVector<DownloadTask> tasks = selectedTasks();
     if (tasks.isEmpty())
         return;
@@ -1601,15 +1718,9 @@ void MainWindow::startDownload()
 
     downloadCancel_ = std::make_shared<std::atomic_bool>(false);
     std::shared_ptr<std::atomic_bool> cancelFlag = downloadCancel_;
-    const QString jobCode = jobCodePanel_->currentJobCode();
-    if (!jobCode.isEmpty() && core_.prefs().value(QStringLiteral("remember_job_code")).toBool()) {
-        QStringList codes = core_.prefs().jobCodes();
-        if (!codes.contains(jobCode)) {
-            codes.prepend(jobCode);
-            core_.prefs().setValue(QStringLiteral("job_codes"), codes);
-            core_.prefs().sync();
-        }
-    }
+    downloadSourceUris_.clear();
+    for (const DownloadTask &task : tasks)
+        downloadSourceUris_.insert(task.uri);
 
     setUiBusy(true);
     downloadTimer_.start();
@@ -1634,7 +1745,8 @@ void MainWindow::startDownload()
                             onDownloadProgress(uri, fileName, done, total);
                         },
                         Qt::QueuedConnection);
-                });
+                },
+                task.fileJobCodes);
             if (!summary.error.isEmpty())
                 error += summary.error + QLatin1Char('\n');
             outcomes += summary.outcomes;
@@ -1687,6 +1799,7 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
     int warnings = 0;
     int backupsOk = 0;
     int backupsFailed = 0;
+    QSet<QString> failedUris;
 
     for (const FileOutcome &outcome : outcomes) {
         const DownloadResult &r = outcome.download;
@@ -1699,6 +1812,7 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
                 && it.value() < gridEntries_.size()) {
                 GridEntry &entry = gridEntries_[it.value()];
                 entry.downloaded = true;
+                entry.downloadedPath = r.finalPath;
                 entry.item->setData(Qt::CheckStateRole, Qt::Unchecked);
                 entry.item->setData(Qt::UserRole + 10, true);
                 entry.item->setToolTip(entry.item->toolTip()
@@ -1708,6 +1822,7 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
                 appendLog(tr("%1: %2").arg(r.sourceName, w));
         } else {
             failed++;
+            failedUris.insert(outcome.sourceUri);
             appendLog(tr("Download failed: %1: %2").arg(r.sourceName, r.error));
             if (it != gridIndexByKey_.constEnd() && it.value() >= 0
                 && it.value() < gridEntries_.size()) {
@@ -1747,8 +1862,21 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
     updateFoldersPreview();
     updateErrorIndicator();
 
-    if (!cancelled && core_.prefs().autoExit() && failed == 0)
+    if (core_.prefs().autoUnmount() && !cancelled) {
+        QTimer::singleShot(0, this, [this, failedUris]() {
+            if (!shuttingDown_)
+                handleAutoUnmount(failedUris);
+        });
+    }
+    if (promptSurveyAfterDownload_ && !downloading_) {
+        promptSurveyAfterDownload_ = false;
+        QTimer::singleShot(0, this, &MainWindow::promptForSurvey);
+    }
+    const bool autoExitForce = core_.prefs().value(QStringLiteral("auto_exit_force")).toBool();
+    if (!cancelled && core_.prefs().autoExit()
+        && (autoExitForce || (failed == 0 && warnings == 0))) {
         QTimer::singleShot(0, qApp, &QApplication::quit);
+    }
 }
 
 void MainWindow::cancelDownload()
@@ -1772,6 +1900,8 @@ void MainWindow::refreshPanelsFromPrefs()
     renamePanel_->refreshFromPrefs();
     backupPanel_->refreshFromPrefs();
     jobCodePanel_->refreshFromPrefs();
+    sourcePanel_->setShowSystemFolders(core_.prefs().showSystemFolders());
+    destinationPanel_->setShowSystemFolders(core_.prefs().showSystemFolders());
     sourcePanel_->setThisComputerPath(
         core_.prefs().value(QStringLiteral("this_computer_path")).toString());
     const bool tcChecked = core_.prefs().thisComputerSource();
@@ -1792,6 +1922,8 @@ void MainWindow::appendLog(const QString &message)
 {
     errorLog_.append(QStringLiteral("[%1] %2")
                          .arg(QDateTime::currentDateTime().toString(Qt::ISODate), message));
+    if (errorReportDialog_)
+        errorReportDialog_->setEntries(errorLog_);
     if (!message.trimmed().isEmpty())
         setStatusMessage(message, 5000);
     updateErrorIndicator();
@@ -2022,25 +2154,17 @@ void MainWindow::reportProblem()
 
 void MainWindow::showErrorLog()
 {
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Error Log"));
-    dialog.resize(720, 420);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *text = new QPlainTextEdit;
-    text->setReadOnly(true);
-    text->setPlainText(errorLog_.isEmpty() ? tr("No errors or warnings recorded.") : errorLog_.join(QLatin1Char('\n')));
-    layout->addWidget(text);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-    auto *clearButton = buttons->addButton(tr("Clear Log"), QDialogButtonBox::ActionRole);
-    connect(clearButton, &QPushButton::clicked, &dialog, [this, text]() {
-        errorLog_.clear();
-        text->setPlainText(tr("No errors or warnings recorded."));
-        updateErrorIndicator();
-    });
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    layout->addWidget(buttons);
-    dialog.exec();
+    if (!errorReportDialog_) {
+        errorReportDialog_ = new ErrorReportDialog(this);
+        errorReportDialog_->setAttribute(Qt::WA_DeleteOnClose);
+        connect(errorReportDialog_, &ErrorReportDialog::logCleared, this, [this]() {
+            errorLog_.clear();
+            updateErrorIndicator();
+        });
+        errorReportDialog_->resize(760, 460);
+    }
+    errorReportDialog_->setEntries(errorLog_);
+    errorReportDialog_->activate();
 }
 
 void MainWindow::showAbout()
@@ -2059,23 +2183,285 @@ void MainWindow::showAbout()
     QMessageBox::about(this, tr("About Rapid Photo Downloader"), html);
 }
 
+void MainWindow::handleShowSystemFolders(bool on)
+{
+    core_.prefs().setValue(QStringLiteral("show_system_folders"), on);
+    core_.prefs().sync();
+    if (sourcePanel_)
+        sourcePanel_->setShowSystemFolders(on);
+    if (destinationPanel_)
+        destinationPanel_->setShowSystemFolders(on);
+}
+
+void MainWindow::applyJobCodeToSelection(const QString &jobCode)
+{
+    if (jobCode.isEmpty() || !grid_)
+        return;
+    bool changed = false;
+    for (GridEntry &entry : gridEntries_) {
+        if (!entry.item || !entry.item->isSelected())
+            continue;
+        entry.file.jobCode = jobCode;
+        entry.item->setData(rpd::JobCodeRole, jobCode);
+        QStringList tip = entry.item->toolTip().split(QLatin1Char('\n'));
+        tip.erase(std::remove_if(tip.begin(), tip.end(), [](const QString &line) {
+                      return line.startsWith(tr("Job Code:"));
+                  }),
+                  tip.end());
+        tip << tr("Job Code: %1").arg(jobCode);
+        entry.item->setToolTip(tip.join(QLatin1Char('\n')));
+        changed = true;
+    }
+    if (changed)
+        grid_->viewport()->update();
+}
+
+bool MainWindow::askJobCode(bool onDownload, QString *code)
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(onDownload ? tr("Apply Job Code to Download") : tr("New Job Code"));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *instruction = new QLabel(
+        onDownload
+            ? tr("<b>Enter a new Job Code, or select a previous one</b>")
+            : tr("<b>Enter a new Job Code</b>"),
+        &dialog);
+    instruction->setTextFormat(Qt::RichText);
+    layout->addWidget(instruction);
+    auto *form = new QFormLayout;
+    auto *combo = new QComboBox(&dialog);
+    combo->setEditable(true);
+    combo->addItems(core_.prefs().jobCodes());
+    if (!onDownload)
+        combo->setCurrentText(QString());
+    else if (combo->count() == 0)
+        combo->setCurrentText(QString());
+    form->addRow(tr("Job Code:"), combo);
+    layout->addLayout(form);
+    auto *remember = new QCheckBox(tr("Remember this Job Code"), &dialog);
+    remember->setChecked(core_.prefs().value(QStringLiteral("remember_job_code")).toBool());
+    layout->addWidget(remember);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted)
+        return false;
+    const QString text = combo->currentText().trimmed();
+    if (text.isEmpty())
+        return false;
+    core_.prefs().setValue(QStringLiteral("remember_job_code"), remember->isChecked());
+    if (remember->isChecked()) {
+        QStringList codes = core_.prefs().jobCodes();
+        codes.removeAll(text);
+        codes.prepend(text);
+        core_.prefs().setValue(QStringLiteral("job_codes"), codes);
+    }
+    core_.prefs().sync();
+    if (code)
+        *code = text;
+    return true;
+}
+
+void MainWindow::onGridContextMenu(const QPoint &pos)
+{
+    if (!grid_ || downloading_)
+        return;
+    QListWidgetItem *clicked = grid_->itemAt(pos);
+    if (!clicked)
+        return;
+    QList<QListWidgetItem *> selected = grid_->selectedItems();
+    if (!selected.contains(clicked)) {
+        grid_->clearSelection();
+        clicked->setSelected(true);
+        selected = {clicked};
+    }
+    auto entryForItem = [this](QListWidgetItem *item) -> GridEntry * {
+        const int idx = item ? item->data(Qt::UserRole).toInt() : -1;
+        if (idx >= 0 && idx < gridEntries_.size())
+            return &gridEntries_[idx];
+        return nullptr;
+    };
+    GridEntry *clickedEntry = entryForItem(clicked);
+    if (!clickedEntry)
+        return;
+
+    auto pathForEntry = [](const GridEntry &entry) -> QString {
+        if (QFileInfo::exists(entry.downloadedPath))
+            return entry.downloadedPath;
+        if (QFileInfo::exists(entry.file.file.id))
+            return entry.file.file.id;
+        return entry.file.file.sourcePath();
+    };
+    const QString clickedPath = pathForEntry(*clickedEntry);
+    const bool canOpen = QFileInfo(clickedPath).exists();
+
+    QMenu menu(this);
+    QAction *openAct = menu.addAction(tr("Open in File Browser..."));
+    openAct->setEnabled(canOpen);
+    QAction *copyAct = menu.addAction(tr("Copy Path"));
+    copyAct->setEnabled(!clickedPath.isEmpty());
+    menu.addSeparator();
+    const bool plural = selected.size() > 1;
+    QAction *markAct = menu.addAction(plural ? tr("Mark Files as Downloaded")
+                                              : tr("Mark File as Downloaded"));
+    bool canMark = false;
+    for (QListWidgetItem *item : selected) {
+        GridEntry *entry = entryForItem(item);
+        if (entry && !entry->downloaded && !entry->file.previouslyDownloaded) {
+            canMark = true;
+            break;
+        }
+    }
+    markAct->setEnabled(canMark);
+    QAction *chosen = menu.exec(grid_->viewport()->mapToGlobal(pos));
+    if (!chosen)
+        return;
+    if (chosen == openAct) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(clickedPath));
+    } else if (chosen == copyAct) {
+        QApplication::clipboard()->setText(clickedPath);
+    } else if (chosen == markAct) {
+        for (QListWidgetItem *item : selected) {
+            GridEntry *entry = entryForItem(item);
+            if (!entry || entry->downloaded)
+                continue;
+            entry->file.previouslyDownloaded = true;
+            entry->file.previousDownloadName = tr("Marked as downloaded");
+            item->setData(rpd::PreviouslyDownloadedRole, true);
+            item->setData(Qt::CheckStateRole, Qt::Unchecked);
+            item->setToolTip(item->toolTip() + QLatin1Char('\n') + tr("Marked as downloaded"));
+        }
+        applyGridFilter();
+        updateSelectionSummary();
+        updateTimeline();
+        updateFoldersPreview();
+        grid_->viewport()->update();
+    }
+}
+
+void MainWindow::scheduleSurveyPrompt()
+{
+    const bool forced = !qEnvironmentVariable("RPDSURVEY").isEmpty();
+    if (!forced
+        && (core_.prefs().value(QStringLiteral("never_prompt_for_survey")).toBool()
+            || core_.prefs().value(QStringLiteral("survey_taken")).toInt() != 0)) {
+        return;
+    }
+    int countdown = core_.prefs().value(QStringLiteral("survey_countdown")).toInt();
+    if (!forced) {
+        if (countdown > 0) {
+            --countdown;
+            core_.prefs().setValue(QStringLiteral("survey_countdown"), countdown);
+            core_.prefs().sync();
+        }
+        if (countdown != 0)
+            return;
+    }
+    const int delay = forced ? 500 : 10000;
+    QTimer::singleShot(delay, this, &MainWindow::promptForSurvey);
+}
+
+void MainWindow::promptForSurvey()
+{
+    const bool forced = !qEnvironmentVariable("RPDSURVEY").isEmpty();
+    if (!forced
+        && (core_.prefs().value(QStringLiteral("never_prompt_for_survey")).toBool()
+            || core_.prefs().value(QStringLiteral("survey_taken")).toInt() != 0)) {
+        return;
+    }
+    if (downloading_) {
+        promptSurveyAfterDownload_ = true;
+        return;
+    }
+    if (QApplication::activeModalWidget()
+        || (errorReportDialog_ && errorReportDialog_->isVisible())
+        || (tipDialog_ && tipDialog_->isVisible())) {
+        QTimer::singleShot(forced ? 10000 : 180000, this, &MainWindow::promptForSurvey);
+        return;
+    }
+
+    QMessageBox box(this);
+    box.setWindowTitle(tr("Survey"));
+    box.setTextFormat(Qt::RichText);
+    box.setText(tr("<p>Rapid Photo Downloader is made for you. You can help improve it by "
+                   "participating in a web survey.</p>"
+                   "<p>Because this program does not collect analytics, the survey makes "
+                   "a real difference to the program's future.</p>"));
+    box.setInformativeText(tr("Do you want to take the survey?"));
+    QPushButton *later = box.addButton(tr("Ask me later"), QMessageBox::RejectRole);
+    QPushButton *yes = box.addButton(tr("Yes"), QMessageBox::AcceptRole);
+    QPushButton *already = box.addButton(tr("I already took it"), QMessageBox::NoRole);
+    QPushButton *never = box.addButton(tr("Never ask me about any survey"),
+                                       QMessageBox::DestructiveRole);
+    box.setDefaultButton(yes);
+    box.exec();
+    QAbstractButton *clicked = box.clickedButton();
+    if (clicked == yes) {
+        QDesktopServices::openUrl(QUrl(QStringLiteral("https://survey.rapidphotodownloader.com/")));
+        if (!forced)
+            core_.prefs().setValue(QStringLiteral("survey_taken"),
+                                   QDate::currentDate().year());
+    } else if (clicked == already) {
+        if (!forced)
+            core_.prefs().setValue(QStringLiteral("survey_taken"),
+                                   QDate::currentDate().year());
+    } else if (clicked == later) {
+        core_.prefs().setValue(QStringLiteral("survey_countdown"), 10);
+    } else if (clicked == never) {
+        if (!forced)
+            core_.prefs().setValue(QStringLiteral("never_prompt_for_survey"), true);
+    }
+    core_.prefs().sync();
+}
+
+void MainWindow::launchVersionCheck(bool silent)
+{
+    if (silent
+        && !core_.prefs().value(QStringLiteral("check_for_new_versions")).toBool()) {
+        return;
+    }
+    // Implemented in dialogs.cpp (uses GitHub releases API asynchronously).
+    extern void checkForNewVersion(QWidget *parent, const Preferences &prefs, bool silent);
+    checkForNewVersion(this, core_.prefs(), silent);
+}
+
+void MainWindow::checkForUpdates()
+{
+    launchVersionCheck(false);
+}
+
+void MainWindow::handleAutoUnmount(const QSet<QString> &failedUris)
+{
+    for (const QString &uri : downloadSourceUris_) {
+        if (failedUris.contains(uri))
+            continue;
+        SourceEntry *source = findSource(uri);
+        if (!source || source->info.kind != DeviceKind::Volume)
+            continue;
+        if (uri == thisComputerUri_)
+            continue;
+        const Result<QString> result = unmountOrEjectDevice(source->info);
+        if (result.ok()) {
+            setStatusMessage(*result.value, 5000);
+            appendLog(*result.value);
+        } else {
+            appendLog(result.error);
+        }
+    }
+    downloadSourceUris_.clear();
+    refreshDevices();
+}
+
 void MainWindow::showDidYouKnow()
 {
-    static const QStringList tips = {
-        tr("Click on a file's checkbox to mark or unmark it for download."),
-        tr("Files that have already been downloaded are remembered. Previously downloaded "
-           "files are unmarked by default and dimmed."),
-        tr("Click on a device's checkbox to mark or unmark all its files for downloading."),
-        tr("You can simultaneously download from multiple devices—as many as your computer "
-           "can handle at one time."),
-        tr("Use Edit → Preferences to configure renaming, backup destinations, device "
-           "detection and more."),
-        tr("You can edit subfolder and filename generation rules with the Edit buttons in "
-           "the rename panel."),
-        tr("Backups can be sent automatically to a second drive when downloading."),
-    };
-    const int index = QRandomGenerator::global()->bounded(tips.size());
-    QMessageBox::information(this, tr("Did you know?"), tips.at(index));
+    if (tipDialog_) {
+        tipDialog_->activate();
+        return;
+    }
+    tipDialog_ = new DidYouKnowDialog(core_.prefs(), this);
+    tipDialog_->setAttribute(Qt::WA_DeleteOnClose);
+    tipDialog_->activate();
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)

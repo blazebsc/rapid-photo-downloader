@@ -117,6 +117,7 @@ DownloadSettings AppCore::downloadSettings(const QString &jobCode) const
                                       : ConflictResolution::Skip;
     settings.verifyMd5 = prefs_->verifyFile();
     settings.synchronizeRawJpeg = prefs_->mustSynchronizeRawJpg();
+    settings.moveSourceFiles = prefs_->moveFiles();
     settings.jobCode = jobCode.isEmpty() ? prefs_->mostRecentJobCode() : jobCode;
     settings.sessionSequenceBase = sessionSequenceBase_;
     settings.sequenceLetterBase = sequenceLetterBase_;
@@ -127,7 +128,8 @@ DownloadSettings AppCore::downloadSettings(const QString &jobCode) const
 
 DownloadSummary AppCore::download(const QString &uriOrPath, const QVector<DeviceFile> &files,
                                   const QString &jobCode, const std::atomic_bool &cancelled,
-                                  const DownloadProgressCallback &progress)
+                                  const DownloadProgressCallback &progress,
+                                  const QHash<QString, QString> &fileJobCodes)
 {
     DownloadSummary summary;
     if (files.isEmpty())
@@ -148,6 +150,7 @@ DownloadSummary AppCore::download(const QString &uriOrPath, const QVector<Device
     settings.sessionSequenceBase = sessionSequenceBase_;
     settings.sequenceLetterBase = sequenceLetterBase_;
     settings.storedSequenceBase = prefs_->storedSequenceNo();
+    settings.jobCodesBySourcePath = fileJobCodes;
 
     ExifToolProcess *et = exifTool();
     Downloader downloader(settings, [et](const QString &tempPath, const DeviceFile &file) {

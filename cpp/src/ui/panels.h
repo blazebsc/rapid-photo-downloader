@@ -46,6 +46,10 @@ public:
     void setThisComputerBusy(bool busy);
     void setDevicesAutoDetection(bool on);
     void setDeviceBusy(const QString &uri, bool busy);
+    void setDeviceStorage(const QString &uri, qint64 capacity, qint64 free,
+                          int photos = 0, qint64 photoBytes = 0,
+                          int videos = 0, qint64 videoBytes = 0);
+    void setShowSystemFolders(bool on);
     void setMarkedStats(int photos, qint64 photoBytes, int videos, qint64 videoBytes);
     void applyTheme();
     QString thisComputerPath() const;
@@ -56,6 +60,7 @@ signals:
     void deviceSelected(const QString &uri);
     void thisComputerToggled(bool checked, const QString &path);
     void devicesAutoDetectionToggled(bool on);
+    void showSystemFoldersToggled(bool on);
 
 private:
     void updateThisComputerDisplay();
@@ -90,15 +95,19 @@ public:
     void setSubfolderPreview(const QStringList &photoSubfolders,
                              const QStringList &videoSubfolders);
     void setMarkedStats(int photos, qint64 photoBytes, int videos, qint64 videoBytes);
+    void setShowSystemFolders(bool on);
 
 signals:
     void preferencesChanged();
+    void showSystemFoldersToggled(bool on);
 
 private slots:
     void browsePhoto();
     void browseVideo();
     void editPhotoSubfolder();
     void editVideoSubfolder();
+    void resetPhoto();
+    void resetVideo();
 
 private:
     void commitFolders();
@@ -159,6 +168,7 @@ class BackupPanel : public QWidget
 public:
     explicit BackupPanel(Preferences &prefs, QWidget *parent = nullptr);
     void refreshFromPrefs();
+    void setMarkedStats(int photos, qint64 photoBytes, int videos, qint64 videoBytes);
 
 signals:
     void preferencesChanged();
@@ -181,6 +191,10 @@ private:
     QGroupBox *exampleBox_ = nullptr;
     QLabel *exampleLabel_ = nullptr;
     bool updating_ = false;
+    int markedPhotos_ = 0;
+    qint64 markedPhotoBytes_ = 0;
+    int markedVideos_ = 0;
+    qint64 markedVideoBytes_ = 0;
     void commit();
     void updateEnabledState();
     void updateExample();
@@ -198,6 +212,7 @@ public:
 
 signals:
     void jobCodeChanged(const QString &jobCode);
+    void jobCodeApplied(const QString &jobCode);
 
 private:
     Preferences &prefs_;

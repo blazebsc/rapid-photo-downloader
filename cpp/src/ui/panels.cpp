@@ -3,6 +3,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QStandardPaths>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
@@ -39,6 +42,7 @@
 #include <algorithm>
 #include <functional>
 
+#include "core/backup.h"
 #include "core/downloader.h"
 #include "core/namegenerator.h"
 #include "core/preferences.h"
@@ -427,10 +431,11 @@ public:
             updateHeight();
         update();
     }
-    void setStorage(const StorageStats &stats)
+    void setStorage(const StorageStats &stats, bool destination = false)
     {
         stats_ = stats;
         hasStorage_ = true;
+        storageDestination_ = destination;
         updateHeight();
         update();
     }
@@ -477,7 +482,7 @@ protected:
                    QFontMetrics(font()).elidedText(name_, Qt::ElideMiddle, nameRect.width()));
         if (hasStorage_) {
             const QRect body(0, kHeaderHeight, width(), kBodyHeight);
-            paintStorageBody(&p, body, stats_, false, this);
+            paintStorageBody(&p, body, stats_, storageDestination_, this);
         } else if (busy_ || !status_.isEmpty()) {
             const QRect body(0, kHeaderHeight, width(), kProbingHeight);
             p.fillRect(body, palette().color(QPalette::Base));
@@ -555,6 +560,7 @@ private:
     bool showCheckbox_ = true;
     bool checked_ = false;
     bool hasStorage_ = false;
+    bool storageDestination_ = false;
     bool busy_ = false;
     int spinAngle_ = 0;
     QTimer *spinTimer_ = nullptr;
@@ -609,6 +615,7 @@ public:
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setTextElideMode(Qt::ElideRight);
+        setContextMenuPolicy(Qt::CustomContextMenu);
         populateRoot();
         connect(this, &QTreeWidget::itemExpanded, this,
                 [this](QTreeWidgetItem *item) { populateChildren(item); });
@@ -619,25 +626,44 @@ public:
             if (!path.isEmpty() && !isDummy(item))
                 emit folderChosen(path);
         });
+        connect(this, &QTreeWidget::customContextMenuRequested, this,
+                [this](const QPoint &pos) {
+                    QTreeWidgetItem *item = itemAt(pos);
+                    const QString path =
+                        item && !isDummy(item) ? item->data(0, Qt::UserRole).toString() : QString();
+                    QMenu menu(this);
+                    QAction *open = menu.addAction(tr("Open in File Browser..."));
+                    open->setEnabled(!path.isEmpty());
+                    QAction *copy = menu.addAction(tr("Copy Path"));
+                    copy->setEnabled(!path.isEmpty());
+                    QAction *reset = menu.addAction(tr("Reset"));
+                    menu.addSeparator();
+                    QAction *showSystem = menu.addAction(tr("Show System Folders"));
+                    showSystem->setCheckable(true);
+                    showSystem->setChecked(showSystemFolders_);
+                    QAction *chosen = menu.exec(viewport()->mapToGlobal(pos));
+                    if (!chosen)
+                        return;
+                    if (chosen == open) {
+                        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+                    } else if (chosen == copy) {
+                        QApplication::clipboard()->setText(path);
+                    } else if (chosen == reset) {
+                        emit resetRequested();
+                    } else if (chosen == showSystem) {
+                        emit showSystemFoldersToggled(showSystem->isChecked());
+                    }
+                });
     }
 
-signals:
-    void folderChosen(const QString &path);
-
-private:
-    static constexpr int kDummyRole = Qt::UserRole + 21;
-
-    bool isDummy(QTreeWidgetItem *item) const
+    void setShowSystemFolders(bool on)
     {
-        return item && item->data(0, kDummyRole).toBool();
+        if (showSystemFolders_ == on)
+            return;
+        showSystemFolders_ = on;
+        populateRoot();
     }
 
-    QIcon folderIcon() const
-    {
-        return rpd::icon(QStringLiteral(":/assets/icons/folder.svg"), QSize(16, 16), this, true);
-    }
-
-    public:
     void refreshIcons()
     {
         const QIcon icon = folderIcon();
@@ -652,7 +678,25 @@ private:
         viewport()->update();
     }
 
+signals:
+    void folderChosen(const QString &path);
+    void resetRequested();
+    void showSystemFoldersToggled(bool on);
+
 private:
+    static constexpr int kDummyRole = Qt::UserRole + 21;
+    bool showSystemFolders_ = false;
+
+    bool isDummy(QTreeWidgetItem *item) const
+    {
+        return item && item->data(0, kDummyRole).toBool();
+    }
+
+    QIcon folderIcon() const
+    {
+        return rpd::icon(QStringLiteral(":/assets/icons/folder.svg"), QSize(16, 16), this, true);
+    }
+
     void addDummy(QTreeWidgetItem *item)
     {
         auto *dummy = new QTreeWidgetItem(item);
@@ -679,8 +723,11 @@ private:
             const QFileInfoList entries = QDir(path).entryInfoList(
                 QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase);
             for (const QFileInfo &fi : entries) {
+                const QString name = fi.fileName();
+                if (!showSystemFolders_ && name.startsWith(QLatin1Char('.')))
+                    continue;
                 auto *child = new QTreeWidgetItem(item);
-                child->setText(0, fi.fileName());
+                child->setText(0, name);
                 child->setData(0, Qt::UserRole, fi.absoluteFilePath());
                 child->setIcon(0, folderIcon());
                 if (hasSubdirs(fi.absoluteFilePath()))
@@ -691,12 +738,19 @@ private:
 
     void populateRoot()
     {
+        clear();
         const QFileInfoList entries = QDir(QStringLiteral("/"))
                                           .entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot,
                                                          QDir::Name | QDir::IgnoreCase);
         for (const QFileInfo &fi : entries) {
+            const QString name = fi.fileName();
+            if (!showSystemFolders_ && name != QLatin1String("home")
+                && name != QLatin1String("media") && name != QLatin1String("mnt")
+                && name != QLatin1String("run")) {
+                continue;
+            }
             auto *item = new QTreeWidgetItem(this);
-            item->setText(0, fi.fileName());
+            item->setText(0, name);
             item->setData(0, Qt::UserRole, fi.absoluteFilePath());
             item->setIcon(0, folderIcon());
             if (hasSubdirs(fi.absoluteFilePath()))
@@ -708,25 +762,34 @@ private:
 class BackupStatusWidget : public QWidget
 {
 public:
+    struct Card {
+        QString name;
+        QString path;
+        QString iconResource;
+        StorageStats stats;
+    };
+
     explicit BackupStatusWidget(QWidget *parent = nullptr)
         : QWidget(parent)
     {
-        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
         setFixedHeight(46);
+    }
+
+    void setCards(const QVector<Card> &cards)
+    {
+        cards_ = cards;
+        setFixedHeight(cards_.isEmpty() ? 46
+                                        : static_cast<int>(cards_.size())
+                                              * (kHeaderHeight + kBodyHeight));
+        updateGeometry();
+        update();
     }
 
     void setState(bool backupFiles, bool autoDetect)
     {
-        if (!backupFiles) {
-            text_ = tr("Backups are not configured");
-            iconResource_ = QStringLiteral(":/assets/icons/drive-removable-media.svg");
-        } else if (autoDetect) {
-            text_ = tr("No backup devices detected");
-            iconResource_ = QStringLiteral(":/assets/icons/drive-removable-media.svg");
-        } else {
-            text_ = tr("Valid backup locations not yet specified");
-            iconResource_ = QStringLiteral(":/assets/icons/folder.svg");
-        }
+        backupFiles_ = backupFiles;
+        autoDetect_ = autoDetect;
         update();
     }
 
@@ -734,21 +797,54 @@ protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter p(this);
-        p.fillRect(rect(), palette().color(QPalette::Base));
-        const QRect row(0, 0, width(), 35);
-        p.fillRect(row, rpd::nameHighlight(this));
-        const QPixmap pm = rpd::iconPixmap(iconResource_, QSize(18, 18), this, true);
-        p.drawPixmap(6, (row.height() - 18) / 2, pm);
-        p.setPen(palette().color(QPalette::WindowText));
-        p.setFont(font());
-        p.drawText(QRect(32, 0, width() - 38, row.height()),
-                   Qt::AlignLeft | Qt::AlignVCenter,
-                   QFontMetrics(font()).elidedText(text_, Qt::ElideRight, width() - 38));
+        if (cards_.isEmpty()) {
+            p.fillRect(rect(), palette().color(QPalette::Base));
+            const QRect row(0, 0, width(), 35);
+            p.fillRect(row, rpd::nameHighlight(this));
+            QString text;
+            QString iconResource = QStringLiteral(":/assets/icons/drive-removable-media.svg");
+            if (!backupFiles_) {
+                text = tr("Backups are not configured");
+            } else if (autoDetect_) {
+                text = tr("No backup devices detected");
+            } else {
+                text = tr("Valid backup locations not yet specified");
+                iconResource = QStringLiteral(":/assets/icons/folder.svg");
+            }
+            const QPixmap pm = rpd::iconPixmap(iconResource, QSize(18, 18), this, true);
+            p.drawPixmap(6, (row.height() - 18) / 2, pm);
+            p.setPen(palette().color(QPalette::WindowText));
+            p.setFont(font());
+            p.drawText(QRect(32, 0, width() - 38, row.height()),
+                       Qt::AlignLeft | Qt::AlignVCenter,
+                       QFontMetrics(font()).elidedText(text, Qt::ElideRight, width() - 38));
+            return;
+        }
+
+        int y = 0;
+        for (const Card &card : cards_) {
+            const QRect header(0, y, width(), kHeaderHeight);
+            p.fillRect(header, rpd::nameHighlight(this));
+            const QPixmap pm = rpd::iconPixmap(card.iconResource, QSize(20, 20), this, true);
+            p.drawPixmap(6, y + (kHeaderHeight - 20) / 2, pm);
+            p.setPen(palette().color(QPalette::WindowText));
+            p.setFont(font());
+            const QRect nameRect(34, y, width() - 40, kHeaderHeight);
+            p.drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter,
+                       QFontMetrics(font()).elidedText(card.name, Qt::ElideMiddle,
+                                                       nameRect.width()));
+            const QRect body(0, y + kHeaderHeight, width(), kBodyHeight);
+            paintStorageBody(&p, body, card.stats, true, this);
+            y += kHeaderHeight + kBodyHeight;
+        }
     }
 
 private:
-    QString text_;
-    QString iconResource_;
+    static constexpr int kHeaderHeight = 36;
+    static constexpr int kBodyHeight = 86;
+    QVector<Card> cards_;
+    bool backupFiles_ = false;
+    bool autoDetect_ = true;
 };
 
 class DestinationFolderWidget : public QWidget
@@ -795,8 +891,38 @@ public:
         tree_->setIndentation(20);
         tree_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         tree_->setTextElideMode(Qt::ElideRight);
+        tree_->setContextMenuPolicy(Qt::CustomContextMenu);
         layout->addWidget(tree_, 1);
 
+        connect(tree_, &QTreeWidget::customContextMenuRequested, this,
+                [this](const QPoint &pos) {
+                    QTreeWidgetItem *item = tree_->itemAt(pos);
+                    const QString itemPath =
+                        item ? item->data(0, Qt::UserRole).toString() : path_;
+                    const bool validPath = !itemPath.isEmpty() && !isDummy(item);
+                    QMenu menu(this);
+                    QAction *open = menu.addAction(tr("Open in File Browser..."));
+                    open->setEnabled(validPath && QFileInfo(itemPath).isDir());
+                    QAction *copy = menu.addAction(tr("Copy Path"));
+                    copy->setEnabled(validPath);
+                    QAction *reset = menu.addAction(tr("Reset"));
+                    menu.addSeparator();
+                    QAction *showSystem = menu.addAction(tr("Show System Folders"));
+                    showSystem->setCheckable(true);
+                    showSystem->setChecked(showSystemFolders_);
+                    QAction *chosen = menu.exec(tree_->viewport()->mapToGlobal(pos));
+                    if (!chosen)
+                        return;
+                    if (chosen == open) {
+                        QDesktopServices::openUrl(QUrl::fromLocalFile(itemPath));
+                    } else if (chosen == copy) {
+                        QApplication::clipboard()->setText(itemPath);
+                    } else if (chosen == reset) {
+                        emit resetRequested();
+                    } else if (chosen == showSystem) {
+                        emit showSystemFoldersToggled(showSystem->isChecked());
+                    }
+                });
         connect(gear_, &QToolButton::clicked, this, [this]() {
             QMenu menu;
             QAction *choose = menu.addAction(tr("Select Folder..."));
@@ -831,13 +957,24 @@ public:
         rebuildTree();
     }
 
+    void setShowSystemFolders(bool on)
+    {
+        if (showSystemFolders_ == on)
+            return;
+        showSystemFolders_ = on;
+        rebuildTree();
+    }
+
     QString folder() const { return path_; }
 
 signals:
     void chooseFolderRequested();
     void editPresetRequested();
+    void resetRequested();
+    void showSystemFoldersToggled(bool on);
 
 private:
+    bool showSystemFolders_ = false;
     static constexpr int kDummyRole = Qt::UserRole + 31;
     static constexpr int kPreviewRole = Qt::UserRole + 32;
 
@@ -895,6 +1032,14 @@ private:
                     .isEmpty();
     }
 
+    static bool isSystemDirName(const QString &name)
+    {
+        return name.startsWith(QLatin1Char('.'))
+               || name == QLatin1String("$RECYCLE.BIN")
+               || name == QLatin1String("System Volume Information")
+               || name == QLatin1String("msdownld.tmp");
+    }
+
     void addRealChildren(QTreeWidgetItem *parent, const QString &dirPath)
     {
         if (dirPath.isEmpty() || !QFileInfo(dirPath).isDir())
@@ -906,6 +1051,8 @@ private:
             QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase);
         for (const QFileInfo &fi : entries) {
             if (existing.contains(fi.fileName()))
+                continue;
+            if (!showSystemFolders_ && isSystemDirName(fi.fileName()))
                 continue;
             auto *child = new QTreeWidgetItem(parent);
             child->setText(0, fi.fileName());
@@ -1009,6 +1156,8 @@ private:
             for (const QFileInfo &fi : entries) {
                 if (previewTopNames.contains(fi.fileName()))
                     continue;
+                if (!showSystemFolders_ && isSystemDirName(fi.fileName()))
+                    continue;
                 auto *child = new QTreeWidgetItem(root);
                 child->setText(0, fi.fileName());
                 child->setData(0, Qt::UserRole, fi.absoluteFilePath());
@@ -1067,6 +1216,8 @@ private:
             const QFileInfoList entries = QDir(path).entryInfoList(
                 QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase);
             for (const QFileInfo &fi : entries) {
+                if (!showSystemFolders_ && isSystemDirName(fi.fileName()))
+                    continue;
                 auto *child = new QTreeWidgetItem(item);
                 child->setText(0, fi.fileName());
                 child->setData(0, Qt::UserRole, fi.absoluteFilePath());
@@ -1139,6 +1290,18 @@ SourcePanel::SourcePanel(QWidget *parent)
             &SourcePanel::onThisComputerCardToggled);
     connect(fileTree_, &FileSystemTree::folderChosen, this,
             &SourcePanel::onFileTreeFolderChosen);
+    connect(fileTree_, &FileSystemTree::resetRequested, this, [this]() {
+        thisComputerPath_.clear();
+        thisComputerChecked_ = false;
+        updating_ = true;
+        thisComputerCard_->setChecked(false);
+        thisComputerToggle_->setOn(false);
+        updating_ = false;
+        updateThisComputerDisplay();
+        emit thisComputerToggled(false, QString());
+    });
+    connect(fileTree_, &FileSystemTree::showSystemFoldersToggled, this,
+            &SourcePanel::showSystemFoldersToggled);
 }
 
 void SourcePanel::onThisComputerSwitch(bool on)
@@ -1320,6 +1483,37 @@ void SourcePanel::setDeviceBusy(const QString &uri, bool busy)
     }
 }
 
+void SourcePanel::setDeviceStorage(const QString &uri, qint64 capacity, qint64 free,
+                                   int photos, qint64 photoBytes,
+                                   int videos, qint64 videoBytes)
+{
+    DeviceDisplayWidget *card = deviceCards_.value(uri);
+    if (!card)
+        return;
+    if (capacity <= 0) {
+        card->clearStorage();
+        updateDeviceListHeight();
+        return;
+    }
+    StorageStats stats;
+    stats.bytesTotal = capacity;
+    stats.bytesFree = qMax<qint64>(0, free);
+    stats.photoCount = photos;
+    stats.photoBytes = photoBytes;
+    stats.videoCount = videos;
+    stats.videoBytes = videoBytes;
+    stats.existingBytes = qMax<qint64>(
+        0, capacity - stats.bytesFree - stats.photoBytes - stats.videoBytes);
+    card->setStorage(stats);
+    updateDeviceListHeight();
+}
+
+void SourcePanel::setShowSystemFolders(bool on)
+{
+    if (fileTree_)
+        fileTree_->setShowSystemFolders(on);
+}
+
 void SourcePanel::setThisComputerChecked(bool checked)
 {
     thisComputerChecked_ = checked;
@@ -1386,6 +1580,14 @@ DestinationPanel::DestinationPanel(Preferences &prefs, QWidget *parent)
             &DestinationPanel::editPhotoSubfolder);
     connect(videoWidget_, &DestinationFolderWidget::editPresetRequested, this,
             &DestinationPanel::editVideoSubfolder);
+    connect(photoWidget_, &DestinationFolderWidget::resetRequested, this,
+            &DestinationPanel::resetPhoto);
+    connect(videoWidget_, &DestinationFolderWidget::resetRequested, this,
+            &DestinationPanel::resetVideo);
+    connect(photoWidget_, &DestinationFolderWidget::showSystemFoldersToggled, this,
+            &DestinationPanel::showSystemFoldersToggled);
+    connect(videoWidget_, &DestinationFolderWidget::showSystemFoldersToggled, this,
+            &DestinationPanel::showSystemFoldersToggled);
 
     refreshFromPrefs();
 }
@@ -1417,6 +1619,32 @@ void DestinationPanel::setMarkedStats(int photos, qint64 photoBytes, int videos,
     markedVideos_ = videos;
     markedVideoBytes_ = videoBytes;
     updateStorage();
+}
+
+void DestinationPanel::setShowSystemFolders(bool on)
+{
+    if (photoWidget_)
+        photoWidget_->setShowSystemFolders(on);
+    if (videoWidget_)
+        videoWidget_->setShowSystemFolders(on);
+}
+
+void DestinationPanel::resetPhoto()
+{
+    QString path = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if (path.isEmpty())
+        path = QDir::homePath();
+    setFolder(prefs_, false, path);
+    commitFolders();
+}
+
+void DestinationPanel::resetVideo()
+{
+    QString path = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    if (path.isEmpty())
+        path = QDir::homePath();
+    setFolder(prefs_, true, path);
+    commitFolders();
 }
 
 void DestinationPanel::updateStorage()
@@ -1888,12 +2116,61 @@ void BackupPanel::updateExample()
     exampleLabel_->setText(lines.join(QLatin1Char('\n')));
 }
 
+void BackupPanel::setMarkedStats(int photos, qint64 photoBytes, int videos,
+                                 qint64 videoBytes)
+{
+    markedPhotos_ = photos;
+    markedPhotoBytes_ = photoBytes;
+    markedVideos_ = videos;
+    markedVideoBytes_ = videoBytes;
+    updateStatusRow();
+}
+
 void BackupPanel::updateStatusRow()
 {
-    if (statusRow_) {
-        statusRow_->setState(backupFiles_->isChecked(), autoDetect_->isChecked());
-        statusRow_->setToolTip(prefs_.backupPhotoLocation());
+    if (!statusRow_)
+        return;
+    const bool backup = backupFiles_->isChecked();
+    const bool autoDetect = autoDetect_->isChecked();
+    statusRow_->setState(backup, autoDetect);
+    if (!backup) {
+        statusRow_->setCards({});
+        statusRow_->setToolTip(QString());
+        return;
     }
+    const QVector<BackupDestination> destinations =
+        BackupManager::destinationsFromPreferences(prefs_);
+    QVector<BackupStatusWidget::Card> cards;
+    QStringList tooltips;
+    for (const BackupDestination &dest : destinations) {
+        if (dest.path.isEmpty())
+            continue;
+        StorageStats stats;
+        const QStorageInfo storage(dest.path);
+        if (storage.isValid() && storage.isReady() && storage.bytesTotal() > 0) {
+            stats.bytesTotal = storage.bytesTotal();
+            stats.bytesFree = storage.bytesAvailable();
+            stats.existingBytes = qMax<qint64>(0, stats.bytesTotal - stats.bytesFree);
+        }
+        stats.photoCount = dest.photos ? markedPhotos_ : 0;
+        stats.photoBytes = dest.photos ? qMax<qint64>(0, markedPhotoBytes_) : 0;
+        stats.videoCount = dest.videos ? markedVideos_ : 0;
+        stats.videoBytes = dest.videos ? qMax<qint64>(0, markedVideoBytes_) : 0;
+        BackupStatusWidget::Card card;
+        QString name = QFileInfo(dest.path).fileName();
+        if (name.isEmpty())
+            name = dest.path;
+        card.name = name;
+        card.path = dest.path;
+        card.iconResource = autoDetect
+                                ? QStringLiteral(":/assets/icons/drive-removable-media.svg")
+                                : QStringLiteral(":/assets/icons/folder.svg");
+        card.stats = stats;
+        cards.append(card);
+        tooltips.append(dest.path);
+    }
+    statusRow_->setCards(cards);
+    statusRow_->setToolTip(tooltips.join(QLatin1Char('\n')));
 }
 
 void BackupPanel::updateEnabledState()
@@ -2101,6 +2378,7 @@ void JobCodePanel::newJobCode()
     }
     rebuildList(code);
     emit jobCodeChanged(currentJobCode());
+    emit jobCodeApplied(code);
 }
 
 void JobCodePanel::applyJobCode()
@@ -2117,6 +2395,7 @@ void JobCodePanel::applyJobCode()
     }
     rebuildList(code);
     emit jobCodeChanged(code);
+    emit jobCodeApplied(code);
 }
 
 void JobCodePanel::removeJobCode()

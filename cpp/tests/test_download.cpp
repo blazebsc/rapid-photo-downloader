@@ -481,6 +481,57 @@ bool testDownloaderEndToEnd()
     return true;
 }
 
+
+bool testMoveSourcesAndPerFileJobCodes()
+{
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid());
+    const QString card = tmp.path() + QStringLiteral("/card");
+    const QByteArray one = QByteArray(1200, 'A');
+    const QByteArray two = QByteArray(1500, 'B');
+    CHECK(writeFile(card + QStringLiteral("/DCIM/100CANON/IMG_0001.JPG"), one, 1700000100));
+    CHECK(writeFile(card + QStringLiteral("/DCIM/100CANON/IMG_0001.XMP"), "<xmp/>", 1700000100));
+    CHECK(writeFile(card + QStringLiteral("/DCIM/100CANON/IMG_0002.JPG"), two, 1700000200));
+
+    auto opened = openDevice(card);
+    CHECK(opened.ok());
+    std::atomic_bool cancel{false};
+    auto scanned = (*opened.value)->scan(ScanOptions{}, cancel);
+    CHECK(scanned.ok());
+    CHECK(scanned.value->size() == 2);
+
+    const QString dest = tmp.path() + QStringLiteral("/downloads");
+    DownloadSettings settings;
+    settings.photoDestinationFolder = dest;
+    settings.videoDestinationFolder = dest;
+    settings.photoRenamePrefs = {NamePrefs::JobCode, QString(), QString()};
+    settings.videoRenamePrefs = {NamePrefs::JobCode, QString(), QString()};
+    settings.moveSourceFiles = true;
+    settings.jobCodesBySourcePath = {
+        {QStringLiteral("DCIM/100CANON/IMG_0001.JPG"), QStringLiteral("Trip")},
+        {QStringLiteral("DCIM/100CANON/IMG_0002.JPG"), QStringLiteral("Party")},
+    };
+    Downloader downloader(settings, [](const QString &, const DeviceFile &) {
+        return sampleMetadata();
+    });
+    auto results = downloader.downloadFiles(*(*opened.value), *scanned.value, cancel);
+    CHECK(results.size() == 2);
+    for (const DownloadResult &r : results) {
+        if (!r.success)
+            std::fprintf(stderr, "move/jobcode download failed: %s\n", qPrintable(r.error));
+        CHECK(r.success);
+    }
+    // Per-file job code chose the output name.
+    CHECK(readFile(dest + QStringLiteral("/2024/20240607/Trip.jpg")) == one);
+    CHECK(readFile(dest + QStringLiteral("/2024/20240607/Party.jpg")) == two);
+    CHECK(QFileInfo::exists(dest + QStringLiteral("/2024/20240607/Trip.xmp")));
+    // Move source files deleted the originals and their sidecar.
+    CHECK(!QFileInfo::exists(card + QStringLiteral("/DCIM/100CANON/IMG_0001.JPG")));
+    CHECK(!QFileInfo::exists(card + QStringLiteral("/DCIM/100CANON/IMG_0001.XMP")));
+    CHECK(!QFileInfo::exists(card + QStringLiteral("/DCIM/100CANON/IMG_0002.JPG")));
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -493,6 +544,7 @@ int main(int argc, char *argv[])
     } tests[] = {
         {"name_generator", testNameGenerator},
         {"downloader_end_to_end", testDownloaderEndToEnd},
+        {"move_sources_and_job_codes", testMoveSourcesAndPerFileJobCodes},
     };
 
     for (const auto &t : tests) {

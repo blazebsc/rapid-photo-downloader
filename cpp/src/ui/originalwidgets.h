@@ -15,6 +15,13 @@ class QToolButton;
 
 namespace rpd {
 
+inline constexpr int JobCodeRole = Qt::UserRole + 15;
+inline constexpr int DownloadedRole = Qt::UserRole + 10;
+inline constexpr int FailedRole = Qt::UserRole + 11;
+inline constexpr int ExtensionRole = Qt::UserRole + 12;
+inline constexpr int ExtTypeRole = Qt::UserRole + 13;
+inline constexpr int PreviouslyDownloadedRole = Qt::UserRole + 14;
+
 // Palette helpers mirroring raphodo/ui/viewutils.py.
 bool isDark(const QWidget *widget = nullptr);
 QColor headerBackground(const QWidget *widget = nullptr);

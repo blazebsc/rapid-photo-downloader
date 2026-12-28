@@ -124,6 +124,87 @@ bool isIgnoredFolderName(const QString &name, const ScanOptions &options)
     return false;
 }
 
+QByteArray readStreamBytes(IStream *stream, qint64 maxBytes = 16 * 1024 * 1024)
+{
+    if (!stream)
+        return {};
+    LARGE_INTEGER zero;
+    zero.QuadPart = 0;
+    stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+    QByteArray out;
+    QByteArray chunk(64 * 1024, Qt::Uninitialized);
+    while (out.size() < maxBytes) {
+        const ULONG want = static_cast<ULONG>(
+            qMin<qint64>(chunk.size(), maxBytes - out.size()));
+        ULONG got = 0;
+        const HRESULT hr = stream->Read(chunk.data(), want, &got);
+        if (got > 0)
+            out.append(chunk.constData(), static_cast<qsizetype>(got));
+        if (got == 0 || FAILED(hr))
+            break;
+    }
+    return out;
+}
+
+void queryWpdStorage(IPortableDevice *device, IPortableDeviceContent *content,
+                     IPortableDeviceProperties *properties, qint64 *capacity, qint64 *freeBytes)
+{
+    Q_UNUSED(device);
+    if (!content || !properties)
+        return;
+    IPortableDeviceKeyCollection *keys = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_PortableDeviceKeyCollection, nullptr,
+                                  CLSCTX_INPROC_SERVER, IID_IPortableDeviceKeyCollection,
+                                  reinterpret_cast<LPVOID *>(&keys));
+    if (FAILED(hr) || !keys)
+        return;
+    keys->Add(WPD_STORAGE_CAPACITY);
+    keys->Add(WPD_STORAGE_FREE_SPACE_IN_BYTES);
+
+    IEnumPortableDeviceObjectIDs *enumerator = nullptr;
+    const std::wstring rootWide = QString::fromWCharArray(WPD_DEVICE_OBJECT_ID).toStdWString();
+    hr = content->EnumObjects(0, rootWide.c_str(), nullptr, &enumerator);
+    if (FAILED(hr) || !enumerator) {
+        keys->Release();
+        return;
+    }
+
+    qint64 total = 0;
+    qint64 freeTotal = 0;
+    for (;;) {
+        LPWSTR ids[16] = {};
+        ULONG fetched = 0;
+        hr = enumerator->Next(16, ids, &fetched);
+        if (FAILED(hr) || fetched == 0)
+            break;
+        for (ULONG i = 0; i < fetched; ++i) {
+            const QString objectId = QString::fromWCharArray(ids[i]);
+            CoTaskMemFree(ids[i]);
+            IPortableDeviceValues *values = nullptr;
+            const std::wstring wideId = objectId.toStdWString();
+            if (FAILED(properties->GetValues(wideId.c_str(), keys, &values)) || !values)
+                continue;
+            ULONGLONG cap = 0;
+            ULONGLONG freeBytesValue = 0;
+            if (SUCCEEDED(values->GetUnsignedLargeIntegerValue(WPD_STORAGE_CAPACITY, &cap))
+                && cap > 0) {
+                total += static_cast<qint64>(cap);
+                if (SUCCEEDED(values->GetUnsignedLargeIntegerValue(
+                        WPD_STORAGE_FREE_SPACE_IN_BYTES, &freeBytesValue))) {
+                    freeTotal += static_cast<qint64>(freeBytesValue);
+                }
+            }
+            values->Release();
+        }
+    }
+    enumerator->Release();
+    keys->Release();
+    if (capacity)
+        *capacity = total > 0 ? total : -1;
+    if (freeBytes)
+        *freeBytes = total > 0 ? freeTotal : -1;
+}
+
 } // namespace
 
 struct WpdSource::Impl {
@@ -262,6 +343,11 @@ Result<std::unique_ptr<WpdSource>> WpdSource::createFromUri(const QString &uri)
     self->info_.displayName = displayName;
     self->info_.model = displayName;
     self->info_.kind = DeviceKind::Camera;
+    qint64 capacity = -1;
+    qint64 freeBytes = -1;
+    queryWpdStorage(impl.device, impl.content, impl.properties, &capacity, &freeBytes);
+    self->info_.capacityBytes = capacity;
+    self->info_.freeBytes = freeBytes;
     return Result<std::unique_ptr<WpdSource>>::success(std::move(self));
 }
 
@@ -431,4 +517,59 @@ Result<qint64> WpdSource::readChunk(const QString &fileId,
             QStringLiteral("WPD read failed for %1: %2").arg(fileId, hrString(hr)));
     }
     return Result<qint64>::success(static_cast<qint64>(bytesRead));
+}
+
+Result<QByteArray> WpdSource::thumbnailData(const RemoteFile &file,
+                                            const std::atomic_bool &cancelled) const
+{
+    if (cancelled.load(std::memory_order_relaxed))
+        return Result<QByteArray>::cancelled();
+    Impl &impl = *impl_;
+    if (!impl.resources || !impl.content)
+        return Result<QByteArray>::failure(QStringLiteral("WPD device is not open"));
+
+    IStream *stream = nullptr;
+    DWORD optimalBufferSize = 0;
+    const std::wstring objectWide = file.id.toStdWString();
+    HRESULT hr = impl.resources->GetStream(objectWide.c_str(), WPD_RESOURCE_THUMBNAIL,
+                                           STGM_READ, &optimalBufferSize, &stream);
+    if (FAILED(hr) || !stream) {
+        return Result<QByteArray>::failure(
+            QStringLiteral("No thumbnail available for %1: %2").arg(file.name, hrString(hr)));
+    }
+    QByteArray data = readStreamBytes(stream);
+    releaseCom(stream);
+    if (data.isEmpty())
+        return Result<QByteArray>::failure(
+            QStringLiteral("Empty thumbnail stream for %1").arg(file.name));
+    return Result<QByteArray>::success(std::move(data));
+}
+
+Status WpdSource::removeFile(const RemoteFile &file)
+{
+    Impl &impl = *impl_;
+    if (!impl.content)
+        return Status::failure(QStringLiteral("WPD device is not open"));
+    IPortableDevicePropVariantCollection *ids = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_PortableDevicePropVariantCollection, nullptr,
+                                  CLSCTX_INPROC_SERVER,
+                                  IID_IPortableDevicePropVariantCollection,
+                                  reinterpret_cast<LPVOID *>(&ids));
+    if (FAILED(hr) || !ids)
+        return Status::failure(QStringLiteral("Cannot create WPD object id list"));
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    const std::wstring objectWide = file.id.toStdWString();
+    InitPropVariantFromString(objectWide.c_str(), &pv);
+    ids->Add(&pv);
+    IPortableDevicePropVariantCollection *results = nullptr;
+    hr = impl.content->Delete(0, ids, &results);
+    if (results)
+        results->Release();
+    PropVariantClear(&pv);
+    ids->Release();
+    if (FAILED(hr))
+        return Status::failure(
+            QStringLiteral("Cannot delete %1 from WPD device: %2").arg(file.name, hrString(hr)));
+    return Status::success();
 }

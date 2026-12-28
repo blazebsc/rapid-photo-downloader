@@ -92,6 +92,13 @@ public:
         return Result<QByteArray>::failure(QStringLiteral("Thumbnails not supported"));
     }
 
+    // Deletes a source file after a successful download when "Move source files" is on.
+    virtual Status removeFile(const RemoteFile &file)
+    {
+        Q_UNUSED(file);
+        return Status::failure(QStringLiteral("Deleting files is not supported by this device"));
+    }
+
     // Reads a byte range by looping readChunk(); returns fewer bytes at EOF.
     Result<QByteArray> readRange(const RemoteFile &file, qint64 offset, qint64 length,
                                  const std::atomic_bool &cancelled) const;

@@ -27,6 +27,8 @@ public:
     }
     bool isFilesystem() const override { return true; }
 
+    Status removeFile(const RemoteFile &file) override;
+
 protected:
     Result<QVector<RemoteFile>> listFiles(const ScanOptions &options,
                                           const std::atomic_bool &cancelled) const override;

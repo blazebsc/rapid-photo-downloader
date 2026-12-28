@@ -22,6 +22,9 @@ public:
     DeviceInfo info() const override { return info_; }
 
     // Byte-range reads are supported through ICCameraFile requestReadDataAtOffset:length:.
+    Result<QByteArray> thumbnailData(const RemoteFile &file,
+                                     const std::atomic_bool &cancelled) const override;
+    Status removeFile(const RemoteFile &file) override;
 
 protected:
     Result<QVector<RemoteFile>> listFiles(const ScanOptions &options,

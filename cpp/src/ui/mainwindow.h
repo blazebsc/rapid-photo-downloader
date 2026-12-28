@@ -3,6 +3,8 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QMainWindow>
+#include <QPointer>
+#include <QSet>
 #include <QVector>
 
 #include <atomic>
@@ -33,6 +35,9 @@ class QCloseEvent;
 class QStackedWidget;
 class QToolButton;
 class QSplitter;
+class QDialog;
+class DidYouKnowDialog;
+class ErrorReportDialog;
 
 class MainWindow : public QMainWindow
 {
@@ -70,6 +75,7 @@ private slots:
     void openHelp();
     void openDonate();
     void openTranslate();
+    void checkForUpdates();
 
 private:
     struct SourceEntry {
@@ -84,6 +90,7 @@ private:
         ScannedFile file;
         QListWidgetItem *item = nullptr;
         bool downloaded = false;
+        QString downloadedPath;
     };
     struct ThumbJob {
         QString sourceUri;
@@ -98,6 +105,7 @@ private:
     struct DownloadTask {
         QString uri;
         QVector<DeviceFile> files;
+        QHash<QString, QString> fileJobCodes;
     };
 
     void setupUi();
@@ -128,6 +136,14 @@ private:
     void applyGridSort();
     void selectAllType(FileKind kind, bool select);
     void updateSourceButtonLabel();
+    void handleShowSystemFolders(bool on);
+    void onGridContextMenu(const QPoint &pos);
+    void applyJobCodeToSelection(const QString &jobCode);
+    bool askJobCode(bool onDownload, QString *code);
+    void scheduleSurveyPrompt();
+    void promptForSurvey();
+    void launchVersionCheck(bool silent);
+    void handleAutoUnmount(const QSet<QString> &failedUris);
     void showRightPage(int index);
     void setStatusMessage(const QString &message, int timeout = 0);
     void updateStatusAndProgress();
@@ -197,4 +213,8 @@ private:
     QString markedSummaryText_;
     QHash<QString, int> thumbTotalBySource_;
     QHash<QString, int> thumbDoneBySource_;
+    QSet<QString> downloadSourceUris_;
+    bool promptSurveyAfterDownload_ = false;
+    QPointer<DidYouKnowDialog> tipDialog_;
+    QPointer<ErrorReportDialog> errorReportDialog_;
 };

@@ -51,7 +51,7 @@ void FoldersPreview::generateForFiles(const QVector<ScannedFile> &files)
         in.creationTime = in.modificationTime;
         in.downloadStartTime = QDateTime::currentDateTime();
         in.sequences = {1, 0, 1, 1};
-        in.jobCode = jobCode_;
+        in.jobCode = sf.jobCode.isEmpty() ? jobCode_ : sf.jobCode;
         in.extensionCase = video ? videoExtensionCase_ : photoExtensionCase_;
         in.stripCharacters = stripCharacters_;
         GenerationProblem problem;

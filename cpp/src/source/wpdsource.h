@@ -23,6 +23,10 @@ public:
     // WPD supports byte-range streams, so the base chunked downloader is used as-is.
     bool supportsPartialRead() const override { return true; }
 
+    Result<QByteArray> thumbnailData(const RemoteFile &file,
+                                     const std::atomic_bool &cancelled) const override;
+    Status removeFile(const RemoteFile &file) override;
+
 protected:
     Result<QVector<RemoteFile>> listFiles(const ScanOptions &options,
                                           const std::atomic_bool &cancelled) const override;

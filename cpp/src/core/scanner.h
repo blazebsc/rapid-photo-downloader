@@ -22,6 +22,7 @@ struct ScannedFile {
     double metadataTimeSeconds = 0.0;
     bool previouslyDownloaded = false;
     QString previousDownloadName;
+    QString jobCode; // per-file Job Code assigned in the UI before download
 };
 
 struct ScanResult {
@@ -34,6 +35,8 @@ struct ScanResult {
     int previouslyDownloadedCount = 0;
     qint64 photoSize = 0;
     qint64 videoSize = 0;
+    qint64 capacityBytes = -1;
+    qint64 freeBytes = -1;
     bool cancelled = false;
     QString error;
 

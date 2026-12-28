@@ -444,10 +444,10 @@ void ChevronCombo::paintEvent(QPaintEvent *)
 // ---------------------------------------------------------------------------
 
 namespace {
-constexpr int kDownloadedRole = Qt::UserRole + 10;
-constexpr int kFailedRole = Qt::UserRole + 11;
-constexpr int kExtensionRole = Qt::UserRole + 12;
-constexpr int kExtTypeRole = Qt::UserRole + 13;
+constexpr int kDownloadedRole = rpd::DownloadedRole;
+constexpr int kFailedRole = rpd::FailedRole;
+constexpr int kExtensionRole = rpd::ExtensionRole;
+constexpr int kExtTypeRole = rpd::ExtTypeRole;
 } // namespace
 
 ThumbnailDelegate::ThumbnailDelegate(QWidget *parent)
@@ -532,6 +532,32 @@ void ThumbnailDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opt
             painter->drawPixmap(QRectF(x, y, w, h), pm, QRectF(0, 0, pm.width(), pm.height()));
             painter->restore();
         }
+    }
+
+    // Job Code badge near the top of the image square, as in thumbnaildisplay.py.
+    const QString jobCode = index.data(rpd::JobCodeRole).toString();
+    if (!jobCode.isEmpty()) {
+        QFont jobFont = QFont();
+        jobFont.setPointSize(qMax(4, jobFont.pointSize() - 2));
+        painter->setFont(jobFont);
+        const QFontMetricsF jfm(jobFont);
+        const qreal pad = jfm.height() / 4.0;
+        const qreal jobHeight = jfm.height() + pad * 2.0;
+        const QRectF jobRect(card.x() + 10, card.y() + 10, 160, jobHeight);
+        painter->save();
+        if (selected) {
+            painter->setOpacity(1.0);
+            painter->fillRect(jobRect, option.palette.color(QPalette::Highlight));
+        } else {
+            painter->setOpacity(previouslyDownloaded && !checked ? 0.5 : 0.75);
+            painter->fillRect(jobRect, QColor(QStringLiteral("#1e1b18")));
+        }
+        painter->setOpacity(previouslyDownloaded && !checked ? 0.5 : 1.0);
+        painter->setPen(Qt::white);
+        const QString elided =
+            jfm.elidedText(jobCode, Qt::ElideRight, jobRect.width() - pad * 2.0);
+        painter->drawText(jobRect, Qt::AlignCenter, elided);
+        painter->restore();
     }
 
     // Extension badge at the bottom right of the card.

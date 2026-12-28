@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 
+#include <QHash>
 #include <QString>
 #include <QVector>
 
@@ -75,7 +76,8 @@ public:
     DownloadSummary download(const QString &uriOrPath, const QVector<DeviceFile> &files,
                              const QString &jobCode = QString(),
                              const std::atomic_bool &cancelled = std::atomic_bool{false},
-                             const DownloadProgressCallback &progress = {});
+                             const DownloadProgressCallback &progress = {},
+                             const QHash<QString, QString> &fileJobCodes = {});
 
     DownloadSummary scanAndDownload(const QString &uriOrPath,
                                     bool includePreviouslyDownloaded = false,

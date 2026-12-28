@@ -21,6 +21,15 @@ Result<std::unique_ptr<FilesystemSource>> FilesystemSource::create(const QString
         std::make_unique<FilesystemSource>(rootPath));
 }
 
+Status FilesystemSource::removeFile(const RemoteFile &file)
+{
+    if (!QFileInfo::exists(file.id))
+        return Status::failure(QStringLiteral("Source file does not exist: %1").arg(file.id));
+    if (!QFile::remove(file.id))
+        return Status::failure(QStringLiteral("Could not delete source file: %1").arg(file.id));
+    return Status::success();
+}
+
 DeviceInfo FilesystemSource::makeDeviceInfo(const QString &rootPath)
 {
     const QString absPath = QDir(rootPath).absolutePath();

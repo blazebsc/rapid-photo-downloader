@@ -4,6 +4,7 @@
 #include <functional>
 
 
+#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -35,8 +36,11 @@ struct DownloadSettings {
     ConflictResolution conflictResolution = ConflictResolution::Skip;
     bool verifyMd5 = false;
     bool synchronizeRawJpeg = false;
+    bool moveSourceFiles = false;
     qint64 chunkSize = 1024 * 1024;
     QString jobCode;
+    // Optional per-file Job Codes keyed by DeviceFile::sourcePath().
+    QHash<QString, QString> jobCodesBySourcePath;
 
     // Sequence bases mirror the persisted preferences (effective values are base + 1).
     int sessionSequenceBase = 0;

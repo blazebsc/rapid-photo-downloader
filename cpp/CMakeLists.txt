@@ -15,7 +15,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Sql Gui Widgets Multimedia Concurrent Svg)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Sql Gui Widgets Multimedia Concurrent Svg Network)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
@@ -43,7 +43,7 @@ add_library(rpdcore STATIC
 )
 
 target_include_directories(rpdcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(rpdcore PUBLIC Qt6::Core Qt6::Sql Qt6::Gui Qt6::Multimedia)
+target_link_libraries(rpdcore PUBLIC Qt6::Core Qt6::Sql Qt6::Gui Qt6::Multimedia Qt6::Network)
 
 if(MSVC)
     target_compile_options(rpdcore PRIVATE /W4 /utf-8)
@@ -123,6 +123,7 @@ add_library(rpdgui STATIC
     src/ui/preferencesdialog.cpp
     src/ui/timelinepanel.cpp
     src/ui/theme.cpp
+    src/ui/dialogs.cpp
     src/ui/mainwindow.cpp
 )
 target_include_directories(rpdgui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

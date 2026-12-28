@@ -168,7 +168,8 @@ DownloadResult Downloader::downloadFile(DeviceSource &source, const DeviceFile &
     input.sequences.sequenceLetter = sequenceLetterBase_ + 1;
     input.sequences.downloadsToday = downloadsTodayBase_ + 1;
     input.sequences.storedSequenceNo = storedSequenceBase_ + 1;
-    input.jobCode = settings_.jobCode;
+    const QString fileJobCode = settings_.jobCodesBySourcePath.value(file.sourcePath());
+    input.jobCode = fileJobCode.isEmpty() ? settings_.jobCode : fileJobCode;
 
     // RAW + JPEG synchronisation (SyncRawJpeg in renameandmovefile.py).
     const bool synchronizeThisFile =
@@ -316,7 +317,33 @@ DownloadResult Downloader::downloadFile(DeviceSource &source, const DeviceFile &
         result.sidecars.append(dest);
     }
 
-    // 6. Record history and advance sequence values only after a successful move.
+    // 6. Move source files: delete from the source device only after the downloaded
+    // copy (and its sidecars) were moved into the destination successfully.
+    if (settings_.moveSourceFiles) {
+        QVector<const RemoteFile *> toRemove;
+        toRemove.append(&file);
+        if (file.thumb)
+            toRemove.append(&*file.thumb);
+        if (file.audio)
+            toRemove.append(&*file.audio);
+        if (file.xmp)
+            toRemove.append(&*file.xmp);
+        if (file.log)
+            toRemove.append(&*file.log);
+        for (const RemoteFile *remote : toRemove) {
+            if (!remote)
+                continue;
+            const Status st = source.removeFile(*remote);
+            if (!st.ok()) {
+                result.warning = true;
+                result.warnings.append(
+                    QStringLiteral("Downloaded but could not remove source file %1: %2")
+                        .arg(remote->sourcePath(), st.error));
+            }
+        }
+    }
+
+    // 7. Record history and advance sequence values only after a successful move.
     if (history_) {
         history_->addDownloadedFile(file.name, file.size,
                                     file.mtime.isValid()

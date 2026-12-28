@@ -10,11 +10,15 @@ class QSpinBox;
 class QLineEdit;
 class QComboBox;
 
-// Port of raphodo/prefs/preferencedialog.py (main settings tabs).
+// Port of raphodo/prefs/preferencedialog.py plus Display/Theme/Version tabs.
 class PreferencesDialog : public QDialog
 {
     Q_OBJECT
 public:
+    struct ComboField {
+        QString key;
+        QComboBox *combo = nullptr;
+    };
     explicit PreferencesDialog(Preferences &prefs, QWidget *parent = nullptr);
 
 signals:
@@ -31,8 +35,6 @@ private:
     QVector<QPair<QString, QCheckBox *>> boolFields_;
     QVector<QPair<QString, QSpinBox *>> intFields_;
     QVector<QPair<QString, QLineEdit *>> listFields_;
-    QComboBox *conflictResolution_ = nullptr;
-    QComboBox *timeZoneResolution_ = nullptr;
-    QComboBox *language_ = nullptr;
-    QComboBox *theme_ = nullptr;
+    QVector<QPair<QString, QLineEdit *>> stringFields_;
+    QVector<ComboField> comboFields_;
 };

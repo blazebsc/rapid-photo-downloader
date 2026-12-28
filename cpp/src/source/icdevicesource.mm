@@ -311,6 +311,24 @@ static bool collectItems(NSArray<ICCameraItem *> *items,
     return true;
 }
 
+static ICCameraFile *findCameraFileInItems(NSArray<ICCameraItem *> *items, NSString *name)
+{
+    for (ICCameraItem *item in items) {
+        if ([item isKindOfClass:[ICCameraFile class]]) {
+            ICCameraFile *file = (ICCameraFile *)item;
+            NSString *candidate = file.originalFilename.length ? file.originalFilename : file.name;
+            if (candidate && [candidate isEqualToString:name])
+                return file;
+        } else if ([item isKindOfClass:[ICCameraFolder class]]) {
+            ICCameraFolder *folder = (ICCameraFolder *)item;
+            ICCameraFile *found = findCameraFileInItems(folder.contents, name);
+            if (found)
+                return found;
+        }
+    }
+    return nil;
+}
+
 struct IcDeviceSource::Impl {
     ICDeviceBrowser *browser = nil;
     RpdBrowserDelegate *browserDelegate = nil;
@@ -597,4 +615,129 @@ Result<qint64> IcDeviceSource::readChunk(const QString &fileId,
     });
 
     return result;
+}
+
+Result<QByteArray> IcDeviceSource::thumbnailData(const RemoteFile &file,
+                                                 const std::atomic_bool &cancelled) const
+{
+    if (cancelled.load(std::memory_order_relaxed))
+        return Result<QByteArray>::cancelled();
+    if (!impl_->sessionOpen || !impl_->camera) {
+        return Result<QByteArray>::failure(
+            QStringLiteral("ImageCaptureCore device is not open"));
+    }
+
+    auto result = Result<QByteArray>::failure(QStringLiteral("No thumbnail available"));
+    Result<QByteArray> *resultPtr = &result;
+    const IcDeviceSource *selfPtr = this;
+    const QString localId = file.id;
+    const QString localName = file.name;
+
+    runOnMainSync(^{
+        ICCameraDevice *camera = selfPtr->impl_->camera;
+        ICCameraFile *cameraFile = selfPtr->impl_->filesById[localId.toNSString()];
+        if (!cameraFile) {
+            NSString *wanted = localName.toNSString();
+            if (camera.contents.count > 0)
+                cameraFile = findCameraFileInItems(camera.contents, wanted);
+            if (!cameraFile && camera.mediaFiles.count > 0)
+                cameraFile = findCameraFileInItems(camera.mediaFiles, wanted);
+            if (cameraFile)
+                selfPtr->impl_->filesById[localId.toNSString()] = cameraFile;
+        }
+        if (!cameraFile) {
+            *resultPtr = Result<QByteArray>::failure(
+                QStringLiteral("Unknown ImageCaptureCore file: %1").arg(localName));
+            return;
+        }
+
+        RpdAsyncFlag *flag = [[RpdAsyncFlag alloc] init];
+        [cameraFile requestThumbnailDataWithOptions:nil
+                                         completion:^(NSData *_Nullable data,
+                                                      NSError *_Nullable error) {
+                                             flag.data = data;
+                                             flag.error = error;
+                                             flag.done = YES;
+                                         }];
+        pumpMainRunLoopUntil(^BOOL {
+            return flag.done;
+        }, 15.0);
+
+        if (!flag.done) {
+            *resultPtr = Result<QByteArray>::failure(
+                QStringLiteral("Timed out requesting thumbnail for %1").arg(localName));
+            return;
+        }
+        if (flag.error) {
+            *resultPtr = Result<QByteArray>::failure(
+                QStringLiteral("Thumbnail request failed for %1: %2")
+                    .arg(localName, QString::fromNSString(flag.error.localizedDescription)));
+            return;
+        }
+        NSData *data = flag.data;
+        if (!data || data.length == 0) {
+            *resultPtr = Result<QByteArray>::failure(
+                QStringLiteral("Empty thumbnail for %1").arg(localName));
+            return;
+        }
+        QByteArray bytes(static_cast<const char *>(data.bytes),
+                         static_cast<qsizetype>(data.length));
+        *resultPtr = Result<QByteArray>::success(std::move(bytes));
+    });
+    return result;
+}
+
+Status IcDeviceSource::removeFile(const RemoteFile &file)
+{
+    if (!impl_->sessionOpen || !impl_->camera)
+        return Status::failure(QStringLiteral("ImageCaptureCore device is not open"));
+
+    Status status = Status::failure(QStringLiteral("Unknown ImageCaptureCore file: %1").arg(file.name));
+    Status *statusPtr = &status;
+    const IcDeviceSource *selfPtr = this;
+    const QString localId = file.id;
+    const QString localName = file.name;
+
+    runOnMainSync(^{
+        ICCameraDevice *camera = selfPtr->impl_->camera;
+        ICCameraFile *cameraFile = selfPtr->impl_->filesById[localId.toNSString()];
+        if (!cameraFile) {
+            NSString *wanted = localName.toNSString();
+            if (camera.contents.count > 0)
+                cameraFile = findCameraFileInItems(camera.contents, wanted);
+            if (!cameraFile && camera.mediaFiles.count > 0)
+                cameraFile = findCameraFileInItems(camera.mediaFiles, wanted);
+        }
+        if (!cameraFile) {
+            *statusPtr = Status::failure(
+                QStringLiteral("Unknown ImageCaptureCore file: %1").arg(localName));
+            return;
+        }
+
+        RpdAsyncFlag *flag = [[RpdAsyncFlag alloc] init];
+        [camera requestDeleteFiles:@[ cameraFile ]
+                      deleteFailed:^(NSDictionary<ICDeleteError, ICCameraItem *> *_Nonnull failed) {
+                          (void)failed;
+                      }
+                        completion:^(NSDictionary<ICDeleteResult, NSArray<ICCameraItem *> *> *_Nonnull result,
+                                     NSError *_Nullable error) {
+                            (void)result;
+                            flag.error = error;
+                            flag.done = YES;
+                        }];
+        pumpMainRunLoopUntil(^BOOL {
+            return flag.done;
+        }, 15.0);
+        if (!flag.done) {
+            *statusPtr = Status::failure(
+                QStringLiteral("Timed out deleting %1 from camera").arg(localName));
+        } else if (flag.error) {
+            *statusPtr = Status::failure(
+                QStringLiteral("Delete failed for %1: %2")
+                    .arg(localName, QString::fromNSString(flag.error.localizedDescription)));
+        } else {
+            *statusPtr = Status::success();
+        }
+    });
+    return status;
 }

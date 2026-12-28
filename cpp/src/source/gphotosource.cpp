@@ -1,8 +1,12 @@
 #include "source/gphotosource.h"
 
 #include <QDir>
+#include <QProcess>
 #include <QSet>
+#include <QThread>
 #include <QTimeZone>
+
+#include <cstdlib>
 
 #include <gphoto2/gphoto2-abilities-list.h>
 #include <gphoto2/gphoto2-camera.h>
@@ -74,6 +78,64 @@ QString GPhotoSource::gpError(int code) const
     return name.isEmpty() ? QStringLiteral("gphoto2 error %1").arg(code)
                           : QStringLiteral("%1 (%2)").arg(name).arg(code);
 }
+
+namespace {
+// GVFS (gvfs-gphoto2 / gvfsd-mtp) often claims PTP/MTP devices on Linux desktops,
+// causing gp_camera_init() to fail with GP_ERROR_IO_USB_CLAIM. Unmount matching
+// GVFS mounts via gio and retry, mirroring raphodo/devices.py's GIO unmount path.
+void unmountGvfsForCamera(const QString &portPath, const QString &model)
+{
+    if (portPath.isEmpty())
+        return;
+    const QString encodedPort = QString::fromLatin1(portPath.toUtf8().toPercentEncoding());
+    const QString encodedBrackets =
+        QString::fromLatin1((QStringLiteral("[") + portPath + QStringLiteral("]")).toUtf8().toPercentEncoding());
+
+    QStringList locations;
+    QProcess list;
+    list.start(QStringLiteral("gio"), {QStringLiteral("mount"), QStringLiteral("-l")});
+    if (list.waitForStarted(2000) && list.waitForFinished(4000)) {
+        const QString out = QString::fromLocal8Bit(list.readAllStandardOutput())
+                            + QString::fromLocal8Bit(list.readAllStandardError());
+        for (const QString &line : out.split(QLatin1Char('\n'))) {
+            const int arrow = line.indexOf(QStringLiteral("->"));
+            if (arrow < 0)
+                continue;
+            QString uri = line.mid(arrow + 2).trimmed();
+            const int space = uri.indexOf(QLatin1Char(' '));
+            if (space > 0)
+                uri = uri.left(space);
+            if (uri.isEmpty())
+                continue;
+            const bool matchesPort =
+                uri.contains(portPath, Qt::CaseInsensitive)
+                || uri.contains(encodedPort, Qt::CaseInsensitive)
+                || uri.contains(encodedBrackets, Qt::CaseInsensitive);
+            const bool matchesModel =
+                !model.isEmpty() && line.contains(model, Qt::CaseInsensitive)
+                && (uri.startsWith(QLatin1String("gphoto2:"))
+                    || uri.startsWith(QLatin1String("mtp:")));
+            if (matchesPort || matchesModel)
+                locations.append(uri);
+        }
+    }
+
+    const QString plainGPhoto = QStringLiteral("gphoto2://[%1]/").arg(portPath);
+    const QString plainMtp = QStringLiteral("mtp://[%1]/").arg(portPath);
+    for (const QString &candidate : {plainGPhoto, plainMtp}) {
+        if (!locations.contains(candidate))
+            locations.append(candidate);
+    }
+
+    for (const QString &uri : locations) {
+        QProcess p;
+        p.start(QStringLiteral("gio"),
+                {QStringLiteral("mount"), QStringLiteral("-u"), QStringLiteral("-f"), uri});
+        if (p.waitForStarted(2000))
+            p.waitForFinished(5000);
+    }
+}
+} // namespace
 
 QString GPhotoSource::makeUri(const QString &model, const QString &portPath)
 {
@@ -202,13 +264,24 @@ Result<std::unique_ptr<GPhotoSource>> GPhotoSource::openCamera(const QString &mo
     }
 
     // Note: GP_ERROR_IO_USB_CLAIM means desktop GVFS/KIO has mounted the MTP device.
-    // Python unmounts via GIO (devices.py cameras_to_gvfs_unmount_for_scan) before retrying.
-    const int rc = gp_camera_init(self->camera_, self->context_);
+    // Unmount via GIO and retry once, then retry again after a short settle delay.
+    self->lastError_.clear();
+    int rc = gp_camera_init(self->camera_, self->context_);
     if (rc < 0) {
-        const QString err = self->gpError(rc);
-        self->close();
-        return Result<std::unique_ptr<GPhotoSource>>::failure(
-            QStringLiteral("Failed to initialize camera '%1': %2").arg(model, err));
+        const QString firstError = self->gpError(rc);
+        unmountGvfsForCamera(portPath, model);
+        QThread::msleep(800);
+        self->lastError_.clear();
+        rc = gp_camera_init(self->camera_, self->context_);
+        if (rc < 0) {
+            const QString err = self->gpError(rc);
+            self->close();
+            return Result<std::unique_ptr<GPhotoSource>>::failure(
+                QStringLiteral("Failed to initialize camera '%1': %2%3")
+                    .arg(model, firstError,
+                         err.isEmpty() || err == firstError ? QString()
+                                                           : QStringLiteral(" (after unmount: ") + err + QLatin1Char(')')));
+        }
     }
 
     self->initialized_ = true;
@@ -216,6 +289,34 @@ Result<std::unique_ptr<GPhotoSource>> GPhotoSource::openCamera(const QString &mo
     self->info_.model = model;
     self->info_.displayName = model;
     self->info_.kind = DeviceKind::Camera;
+
+    // Query camera storage capacity/free space for the device card storage bar.
+    CameraStorageInformation *sifs = nullptr;
+    int nrofs = 0;
+    self->lastError_.clear();
+    if (gp_camera_get_storageinfo(self->camera_, &sifs, &nrofs, self->context_) >= 0 && sifs) {
+        qint64 total = 0;
+        qint64 freeBytes = 0;
+        bool haveTotal = false;
+        bool haveFree = false;
+        for (int i = 0; i < nrofs; ++i) {
+            const CameraStorageInformation &si = sifs[i];
+            if (si.fields & GP_STORAGEINFO_MAXCAPACITY) {
+                total += static_cast<qint64>(si.capacitykbytes) * 1024;
+                haveTotal = true;
+            }
+            if (si.fields & GP_STORAGEINFO_FREESPACEKBYTES) {
+                freeBytes += static_cast<qint64>(si.freekbytes) * 1024;
+                haveFree = true;
+            }
+        }
+        if (haveTotal && total > 0) {
+            self->info_.capacityBytes = total;
+            self->info_.freeBytes = haveFree ? freeBytes : -1;
+        }
+        free(sifs);
+    }
+
     return Result<std::unique_ptr<GPhotoSource>>::success(std::move(self));
 }
 
@@ -270,7 +371,7 @@ Status GPhotoSource::findTargets(const QString &current,
 
     auto subs = listSubfolders(current);
     if (!subs.ok())
-        return Status::failure(subs.error);
+        return Status::success(); // inaccessible/virtual MTP folder: skip, don't abort scan
 
     QSet<QString> wanted;
     for (const QString &f : options.foldersToScan)
@@ -313,9 +414,8 @@ Status GPhotoSource::walkCameraFolder(const QString &startFolder,
         lastError_.clear();
         int rc = gp_camera_folder_list_files(camera_, folderUtf8.constData(), files, context_);
         if (rc < 0) {
-            const QString err = gpError(rc);
             gp_list_unref(files);
-            return Status::failure(QStringLiteral("Cannot list files in %1: %2").arg(folder, err));
+            continue; // skip unreadable/virtual folder rather than failing the whole scan
         }
 
         const QString sub = folder == QLatin1String("/") ? QString{} : folder.mid(1);
@@ -358,7 +458,7 @@ Status GPhotoSource::walkCameraFolder(const QString &startFolder,
 
         auto subs = listSubfolders(folder);
         if (!subs.ok())
-            return Status::failure(subs.error);
+            continue;
         for (const QString &subName : *subs.value) {
             if (!isIgnoredName(subName, options))
                 stack.push_back(joinCameraPath(folder, subName));
@@ -450,6 +550,24 @@ Result<QByteArray> GPhotoSource::thumbnailData(const RemoteFile &file,
     if (out.isEmpty())
         return Result<QByteArray>::failure(QStringLiteral("Empty preview for %1").arg(file.id));
     return Result<QByteArray>::success(std::move(out));
+}
+
+Status GPhotoSource::removeFile(const RemoteFile &file)
+{
+    if (!camera_ || !initialized_)
+        return Status::failure(QStringLiteral("Camera is not open"));
+    const qsizetype slash = file.id.lastIndexOf(QLatin1Char('/'));
+    if (slash < 0)
+        return Status::failure(QStringLiteral("Invalid gphoto2 file id: %1").arg(file.id));
+    const QString folder = slash == 0 ? QStringLiteral("/") : file.id.left(slash);
+    const QString name = file.id.mid(slash + 1);
+    lastError_.clear();
+    const int rc = gp_camera_file_delete(camera_, folder.toUtf8().constData(),
+                                         name.toUtf8().constData(), context_);
+    if (rc < 0)
+        return Status::failure(QStringLiteral("Cannot delete %1 from camera: %2")
+                                   .arg(file.id, gpError(rc)));
+    return Status::success();
 }
 
 Result<qint64> GPhotoSource::readChunk(const QString &fileId,
