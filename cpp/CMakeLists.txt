@@ -130,7 +130,7 @@ endforeach()
 # Windows native MTP/iOS backend (COM: WPD).
 if(WIN32)
     target_sources(rpdcore PRIVATE src/source/wpdsource.cpp)
-    target_link_libraries(rpdcore PRIVATE ole32 uuid)
+    target_link_libraries(rpdcore PRIVATE ole32 uuid shlwapi)
 endif()
 
 # macOS native camera/iOS backend (Objective-C++: ImageCaptureCore).

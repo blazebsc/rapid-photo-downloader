@@ -103,7 +103,7 @@ jobs:
             cpp/build/dist/*.zip
 
   macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install Qt6 and dependencies

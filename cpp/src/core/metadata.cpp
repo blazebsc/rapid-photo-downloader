@@ -233,7 +233,7 @@ bool fillPhotoFromExiv2(const QString &path, ExtractedMetadata &out, ExifToolPro
 {
     try {
         auto image = Exiv2::ImageFactory::open(path.toStdString());
-        if (!image)
+        if (!image.get())
             return false;
         image->readMetadata();
         const Exiv2::ExifData &exif = image->exifData();
@@ -571,7 +571,7 @@ QDateTime parseFlexibleDateTime(const QString &value)
         int offset = hours * 3600 + minutes * 60;
         if (tz.at(0) == QLatin1Char('-'))
             offset = -offset;
-        return QDateTime(date, time, QTimeZone::fromSecondsAheadOfUtc(offset));
+        return QDateTime(date, time, Qt::OffsetFromUTC, offset);
     }
     return QDateTime(date, time);
 }

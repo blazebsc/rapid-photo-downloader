@@ -89,7 +89,7 @@ QImage Thumbnailer::addFilmstrip(QImage thumbnail)
         "            ", "            ", nullptr,
     };
     static const QImage filmstrip(xpm);
-    static const QImage filmstripRight = filmstrip.flipped(Qt::Horizontal);
+    static const QImage filmstripRight = filmstrip.mirrored(true, false);
     if (thumbnail.isNull() || filmstrip.isNull())
         return thumbnail;
     const int fw = filmstrip.width();
@@ -217,7 +217,7 @@ QImage Thumbnailer::loadExiv2Preview(const QString &fullFileName, ExifToolProces
 #ifdef RPD_HAS_EXIV2
     try {
         auto image = Exiv2::ImageFactory::open(fullFileName.toStdString());
-        if (!image)
+        if (!image.get())
             return {};
         image->readMetadata();
         Exiv2::PreviewManager manager(*image);
