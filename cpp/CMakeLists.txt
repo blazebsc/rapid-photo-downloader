@@ -39,6 +39,9 @@ add_library(rpdcore STATIC
     src/core/proximity.cpp
     src/core/folderspreview.cpp
     src/core/deviceactions.cpp
+    src/core/wslutils.cpp
+    src/core/iosutils.cpp
+    src/core/automount.cpp
     src/source/filesystemsource.cpp
 )
 

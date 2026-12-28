@@ -2,12 +2,15 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QSet>
 #include <QTextStream>
 #include <QRegularExpression>
 #include <QStorageInfo>
 #include <QUrl>
 
+#include "core/iosutils.h"
+#include "core/wslutils.h"
 #include "source/filesystemsource.h"
 
 #ifdef RPD_HAS_GPHOTO2
@@ -46,10 +49,16 @@ QVector<DeviceInfo> discoverDevices(bool onlyExternalMounts)
 {
     QVector<DeviceInfo> devices;
     QSet<QString> seen;
+#if defined(Q_OS_LINUX)
+    const bool onWsl = Wsl::isWsl2();
+    const QString wslRoot = Wsl::mountRoot();
+#endif
 
 #ifndef Q_OS_WIN
 #ifndef Q_OS_MACOS
     QStringList validMountRoots = {QStringLiteral("/media/"), QStringLiteral("/run/media/")};
+    if (onWsl)
+        validMountRoots.append(wslRoot + QLatin1Char('/'));
     if (!onlyExternalMounts) {
         validMountRoots.append(QDir::homePath() + QLatin1Char('/'));
         QFile fstab(QStringLiteral("/etc/fstab"));
@@ -90,6 +99,10 @@ QVector<DeviceInfo> discoverDevices(bool onlyExternalMounts)
 #else
         bool mediaMount = root.startsWith(QLatin1String("/media/"))
                           || root.startsWith(QLatin1String("/run/media/"));
+        if (onWsl && root.startsWith(wslRoot + QLatin1Char('/'))
+            && !Wsl::isFilteredPath(root)) {
+            mediaMount = true;
+        }
         if (!onlyExternalMounts) {
             mediaMount = false;
             for (const QString &validRoot : validMountRoots) {
@@ -105,9 +118,49 @@ QVector<DeviceInfo> discoverDevices(bool onlyExternalMounts)
 #endif
         if (!mediaMount)
             continue;
-        appendUnique(devices, seen, {FilesystemSource::makeDeviceInfo(root)});
+        DeviceInfo info = FilesystemSource::makeDeviceInfo(root);
+        if (onWsl && root.startsWith(wslRoot + QLatin1Char('/'))) {
+            const QString letter = QFileInfo(root).fileName().toUpper();
+            for (const WslDrive &drive : Wsl::windowsDrives()) {
+                if (drive.driveLetter == letter) {
+                    info.displayName = QStringLiteral("%1 (%2:)").arg(drive.label, letter);
+                    info.model = drive.label;
+                    break;
+                }
+            }
+        }
+        appendUnique(devices, seen, {info});
 #endif
     }
+
+#if defined(Q_OS_LINUX)
+    if (onWsl) {
+        for (const WslDrive &drive : Wsl::windowsDrives()) {
+            if (drive.mountPoint.isEmpty() || !QDir(drive.mountPoint).exists())
+                continue;
+            DeviceInfo info = FilesystemSource::makeDeviceInfo(drive.mountPoint);
+            info.displayName = QStringLiteral("%1 (%2:)").arg(drive.label, drive.driveLetter);
+            info.model = drive.label;
+            appendUnique(devices, seen, {info});
+        }
+    }
+#endif
+
+#if defined(Q_OS_LINUX)
+    {
+        QVector<DeviceInfo> iosDevices;
+        for (const IosDeviceInfo &ios : discoverIosDevices()) {
+            DeviceInfo info;
+            info.uri = QStringLiteral("ios://")
+                       + QString::fromLatin1(ios.udid.toUtf8().toPercentEncoding());
+            info.displayName = ios.name.isEmpty() ? ios.udid : ios.name;
+            info.model = info.displayName;
+            info.kind = DeviceKind::Phone;
+            iosDevices.push_back(info);
+        }
+        appendUnique(devices, seen, iosDevices);
+    }
+#endif
 
 #ifdef RPD_HAS_GPHOTO2
     appendUnique(devices, seen, GPhotoSource::discover());
@@ -137,6 +190,34 @@ Result<std::unique_ptr<DeviceSource>> openDevice(const QString &uriOrPath)
         return Result<std::unique_ptr<DeviceSource>>::failure(
             QStringLiteral("This build does not include libgphoto2 support"));
 #endif
+
+    if (uriOrPath.startsWith(QLatin1String("ios://"))) {
+#if defined(Q_OS_LINUX)
+        const QString udid =
+            QString::fromUtf8(QByteArray::fromPercentEncoding(uriOrPath.mid(6).toUtf8()));
+        if (udid.isEmpty())
+            return Result<std::unique_ptr<DeviceSource>>::failure(
+                QStringLiteral("Malformed iOS device URI: %1").arg(uriOrPath));
+        QString displayName;
+        auto mounted = iosMountDevice(udid, &displayName);
+        if (!mounted.ok())
+            return Result<std::unique_ptr<DeviceSource>>::failure(mounted.error);
+        DeviceInfo info;
+        info.uri = uriOrPath;
+        info.displayName = displayName.isEmpty() ? udid : displayName;
+        info.model = info.displayName;
+        info.kind = DeviceKind::Phone;
+        const QStorageInfo storage(*mounted.value);
+        if (storage.isValid() && storage.isReady()) {
+            info.capacityBytes = storage.bytesTotal();
+            info.freeBytes = storage.bytesAvailable();
+        }
+        return upcast(FilesystemSource::create(*mounted.value, info));
+#else
+        return Result<std::unique_ptr<DeviceSource>>::failure(
+            QStringLiteral("iOS ifuse devices are only supported on Linux"));
+#endif
+    }
 
     if (uriOrPath.startsWith(QLatin1String("wpd://"))) {
 #ifdef Q_OS_WIN

@@ -1,5 +1,7 @@
 #include <atomic>
 #include <cstdio>
+#include <thread>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -11,8 +13,11 @@
 #include <QTemporaryDir>
 #include <QTimeZone>
 
+#include "core/automount.h"
 #include "core/backup.h"
 #include "core/cache.h"
+#include "core/iosutils.h"
+#include "core/wslutils.h"
 #include "core/controller.h"
 #include "core/devicefactory.h"
 #include "core/downloader.h"
@@ -567,6 +572,131 @@ bool testAppCoreEndToEnd()
     return true;
 }
 
+
+bool testPlatformUtilities()
+{
+    // WSL drive parsing and mount command construction.
+    const QString wmic =
+        QStringLiteral("DeviceID  DriveType  VolumeName\r\n"
+                       "C:        3          Windows\r\n"
+                       "D:        2          USB DISK\r\n"
+                       "E:        5\r\n");
+    const QVector<WslDrive> drives = Wsl::parseWmicDrives(wmic);
+    CHECK(drives.size() == 2);
+    CHECK(drives.at(0).driveLetter == QStringLiteral("C"));
+    CHECK(drives.at(0).driveType == 3);
+    CHECK(drives.at(0).label == QStringLiteral("Windows"));
+    CHECK(drives.at(1).driveLetter == QStringLiteral("D"));
+    CHECK(drives.at(1).driveType == 2);
+    CHECK(drives.at(1).label == QStringLiteral("USB DISK"));
+
+    const QVector<WslDrive> psDrives =
+        Wsl::parsePowerShellDrives(QStringLiteral("F:|2|Camera Card\nC:|3|System\n"));
+    CHECK(psDrives.size() == 2);
+    CHECK(psDrives.at(0).driveLetter == QStringLiteral("F"));
+    CHECK(psDrives.at(0).label == QStringLiteral("Camera Card"));
+    CHECK(Wsl::standardMountPoint(QStringLiteral("/mnt"), QStringLiteral("D"))
+          == QStringLiteral("/mnt/d"));
+    CHECK(Wsl::mountPointFromProcMounts(
+              QStringLiteral("C:\\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\; 0 0\n"),
+              QStringLiteral("C"))
+          == QStringLiteral("/mnt/c"));
+    CHECK(Wsl::mountPointFromProcMounts(
+              QStringLiteral("drvfs /media/win 9p rw,path=D:\\; 0 0\n"),
+              QStringLiteral("D"))
+          == QStringLiteral("/media/win"));
+    const QStringList mountArgs =
+        Wsl::mountArguments(QStringLiteral("D"), QStringLiteral("/mnt/d"), false, 1000, 1000);
+    CHECK(mountArgs.contains(QStringLiteral("drvfs")));
+    CHECK(mountArgs.contains(QStringLiteral("D:\\")));
+    CHECK(mountArgs.last() == QStringLiteral("/mnt/d"));
+
+    // UDisks volume discovery parsing.
+    const QByteArray lsblk = R"({
+        "blockdevices": [
+            {"name":"sda","path":"/dev/sda","type":"disk","rm":false,"fstype":null,"mountpoint":null,
+             "children":[
+                 {"name":"sda1","path":"/dev/sda1","type":"part","rm":false,"fstype":"ext4","mountpoint":"/","label":null},
+                 {"name":"sda2","path":"/dev/sda2","type":"part","rm":false,"fstype":"ext4","mountpoint":null,"label":"Data"}
+             ]},
+            {"name":"sdb","path":"/dev/sdb","type":"disk","rm":true,"fstype":null,"mountpoint":null,
+             "children":[
+                 {"name":"sdb1","path":"/dev/sdb1","type":"part","rm":true,"hotplug":true,"fstype":"vfat","mountpoint":null,"label":"USB"}
+             ]},
+            {"name":"sdc","path":"/dev/sdc","type":"part","rm":true,"tran":"usb","fstype":"swap","mountpoint":null,"label":"SWAP"}
+        ]
+    })";
+    const QVector<UnmountedVolume> volumes = parseLsblkJson(lsblk);
+    CHECK(volumes.size() == 1);
+    CHECK(volumes.first().path == QStringLiteral("/dev/sdb1"));
+    CHECK(volumes.first().label == QStringLiteral("USB"));
+    CHECK(parseUdisksMountOutput(QStringLiteral("Mounted /dev/sdb1 at /media/user/USB\n"))
+          == QStringLiteral("/media/user/USB"));
+
+    // iOS utility helpers.
+    CHECK(iosSerialToUdid(QStringLiteral("1234567890abcdef12345678"))
+          == QStringLiteral("12345678-90abcdef12345678"));
+    CHECK(iosMountPointForUdid(QStringLiteral("abc-123")).endsWith(QStringLiteral("rpd-tmp-abc-123")));
+    CHECK(iosMountPointFromProcMounts(
+              QStringLiteral("ifuse /tmp/rpd-tmp-abc fuse.ifuse rw 0 0\n"),
+              QStringLiteral("/tmp/rpd-tmp-abc"))
+          == QStringLiteral("/tmp/rpd-tmp-abc"));
+
+    // WSL per-drive preferences round-trip.
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid());
+    Preferences prefs(tmp.path() + QStringLiteral("/rpd.ini"));
+    QVector<WslDrivePreference> wslPrefs;
+    wslPrefs.push_back({QStringLiteral("D"), QStringLiteral("USB"), true, false});
+    wslPrefs.push_back({QStringLiteral("E"), QStringLiteral("Camera"), true, true});
+    prefs.setWslDrives(wslPrefs);
+    prefs.sync();
+    const QVector<WslDrivePreference> loaded = prefs.getWslDrives();
+    CHECK(loaded.size() == 2);
+    CHECK(loaded.at(0).driveLetter == QStringLiteral("D") && loaded.at(0).autoMount);
+    CHECK(!loaded.at(0).autoUnmount);
+    CHECK(loaded.at(1).driveLetter == QStringLiteral("E") && loaded.at(1).autoUnmount);
+    return true;
+}
+
+bool testParallelThumbnails()
+{
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid());
+    const QString cacheDir = tmp.path() + QStringLiteral("/thumbcache");
+    const QString fdoDir = tmp.path() + QStringLiteral("/fdo");
+    QVector<QString> paths;
+    QImage image(120, 90, QImage::Format_RGB32);
+    for (int i = 0; i < 8; ++i) {
+        image.fill(QColor((i * 31) % 255, (i * 67) % 255, (i * 101) % 255));
+        const QString path = tmp.path() + QStringLiteral("/img_%1.jpg").arg(i);
+        CHECK(image.save(path, "JPG", 90));
+        paths.append(path);
+    }
+    std::atomic<int> successes{0};
+    std::vector<std::thread> threads;
+    for (int w = 0; w < 4; ++w) {
+        threads.emplace_back([&, w]() {
+            Thumbnailer thumbnails(true, true, cacheDir, fdoDir);
+            ThumbnailOptions to;
+            to.useThumbnailCache = true;
+            to.writeFdoThumbnails = false;
+            for (int i = w; i < paths.size(); i += 4) {
+                const QString path = paths.at(i);
+                const ThumbnailResult result =
+                    thumbnails.generate(path, FileKind::Photo, QFileInfo(path).size(),
+                                        QFileInfo(path).lastModified(), to);
+                if (result.success && !result.thumbnail.isNull())
+                    successes.fetch_add(1);
+            }
+        });
+    }
+    for (std::thread &thread : threads)
+        thread.join();
+    CHECK(successes.load() == paths.size());
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -584,6 +714,8 @@ int main(int argc, char *argv[])
         {"thumbnailer_and_metadata", testThumbnailerAndMetadata},
         {"proximity_and_folders_preview", testProximityAndFoldersPreview},
         {"app_core_end_to_end", testAppCoreEndToEnd},
+        {"platform_utilities", testPlatformUtilities},
+        {"parallel_thumbnails", testParallelThumbnails},
     };
 
     for (const auto &t : tests) {

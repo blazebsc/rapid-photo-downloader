@@ -14,9 +14,11 @@ class QFile;
 class FilesystemSource : public DeviceSource
 {
 public:
-    explicit FilesystemSource(const QString &rootPath);
+    explicit FilesystemSource(const QString &rootPath, const DeviceInfo *overrideInfo = nullptr);
 
     static Result<std::unique_ptr<FilesystemSource>> create(const QString &rootPath);
+    static Result<std::unique_ptr<FilesystemSource>> create(const QString &rootPath,
+                                                            const DeviceInfo &overrideInfo);
     static DeviceInfo makeDeviceInfo(const QString &rootPath);
 
     DeviceInfo info() const override { return info_; }

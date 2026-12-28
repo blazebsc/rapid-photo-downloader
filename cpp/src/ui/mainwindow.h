@@ -150,6 +150,10 @@ private:
     void checkShowSystemFolders();
     void handleDeviceIgnore(const QString &uri, bool permanently);
     void handleDeviceRescan(const QString &uri);
+    void autoMountRemovableVolumes();
+    void autoMountWslDrives();
+    void showWslDrivesDialog();
+    void unmountWslDrivesAtExit();
     void scheduleSurveyPrompt();
     void promptForSurvey();
     void launchVersionCheck(bool silent);
@@ -201,6 +205,7 @@ private:
     QPushButton *errorButton_ = nullptr;
     QAction *ejectAction_ = nullptr;
     QAction *rescanSelectedAction_ = nullptr;
+    QAction *wslDrivesAction_ = nullptr;
     QString selectedDeviceUri_;
     QElapsedTimer downloadTimer_;
 
@@ -228,6 +233,8 @@ private:
     bool downloadPaused_ = false;
     bool initialDeviceRefreshDone_ = false;
     QSet<QString> temporarilyIgnoredUris_;
+    QSet<QString> autoMountAttempted_;
+    QSet<QString> wslMountAttempted_;
     bool promptSurveyAfterDownload_ = false;
     QPointer<DidYouKnowDialog> tipDialog_;
     QPointer<ErrorReportDialog> errorReportDialog_;

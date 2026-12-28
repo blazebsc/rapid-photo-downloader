@@ -45,6 +45,7 @@
 
 #include "core/backup.h"
 #include "core/downloader.h"
+#include "core/wslutils.h"
 #include "core/namegenerator.h"
 #include "core/namepresets.h"
 #include "core/preferences.h"
@@ -772,6 +773,8 @@ private:
                 const QString name = fi.fileName();
                 if (!showSystemFolders_ && name.startsWith(QLatin1Char('.')))
                     continue;
+                if (Wsl::isFilteredPath(fi.absoluteFilePath()))
+                    continue;
                 auto *child = new QTreeWidgetItem(item);
                 child->setText(0, name);
                 child->setData(0, Qt::UserRole, fi.absoluteFilePath());
@@ -1130,6 +1133,8 @@ private:
                 continue;
             if (!showSystemFolders_ && isSystemDirName(fi.fileName()))
                 continue;
+            if (Wsl::isFilteredPath(fi.absoluteFilePath()))
+                continue;
             auto *child = new QTreeWidgetItem(parent);
             child->setText(0, fi.fileName());
             child->setData(0, Qt::UserRole, fi.absoluteFilePath());
@@ -1234,6 +1239,8 @@ private:
                     continue;
                 if (!showSystemFolders_ && isSystemDirName(fi.fileName()))
                     continue;
+                if (Wsl::isFilteredPath(fi.absoluteFilePath()))
+                    continue;
                 auto *child = new QTreeWidgetItem(root);
                 child->setText(0, fi.fileName());
                 child->setData(0, Qt::UserRole, fi.absoluteFilePath());
@@ -1293,6 +1300,8 @@ private:
                 QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase);
             for (const QFileInfo &fi : entries) {
                 if (!showSystemFolders_ && isSystemDirName(fi.fileName()))
+                    continue;
+                if (Wsl::isFilteredPath(fi.absoluteFilePath()))
                     continue;
                 auto *child = new QTreeWidgetItem(item);
                 child->setText(0, fi.fileName());

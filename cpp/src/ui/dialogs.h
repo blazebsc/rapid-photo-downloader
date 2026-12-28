@@ -2,6 +2,7 @@
 
 #include <QDialog>
 #include <QTextCursor>
+#include <functional>
 #include <QStringList>
 #include <QVector>
 
@@ -33,6 +34,33 @@ private:
     QTextBrowser *text_ = nullptr;
     QCheckBox *showTips_ = nullptr;
     int index_ = 0;
+};
+
+class QTableWidget;
+
+// Port of raphodo/wsl/wsl.py WslMountDriveDialog (simplified drive table).
+class WslDriveDialog : public QDialog
+{
+    Q_OBJECT
+public:
+    explicit WslDriveDialog(Preferences &prefs, QWidget *parent = nullptr);
+
+signals:
+    void drivesChanged();
+
+private:
+    void rebuildTable();
+    void applyChanges();
+    bool runWithPasswordPrompt(const std::function<bool(const QString &, QString *)> &operation,
+                               QString *error);
+
+    Preferences &prefs_;
+    QTableWidget *table_ = nullptr;
+    class QCheckBox *autoMount_ = nullptr;
+    class QRadioButton *autoAll_ = nullptr;
+    class QRadioButton *autoManual_ = nullptr;
+    class QPushButton *applyButton_ = nullptr;
+    bool updating_ = false;
 };
 
 // Port of raphodo/ui/aboutdialog.py (splash-screen styled About window).

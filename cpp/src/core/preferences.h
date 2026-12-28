@@ -6,6 +6,15 @@
 #include <QString>
 #include <QStringList>
 #include <QVariant>
+#include <QVector>
+
+// Port of WSLWindowsDrivePrefs in raphodo/prefs/preferences.py.
+struct WslDrivePreference {
+    QString driveLetter;
+    QString label;
+    bool autoMount = false;
+    bool autoUnmount = false;
+};
 
 // Port of DownloadsTodayTracker in raphodo/prefs/preferences.py.
 struct DownloadsTodayTracker {
@@ -127,6 +136,10 @@ public:
     // Downloads today persistence
     DownloadsTodayTracker downloadsTodayTracker() const;
     void saveDownloadsTodayTracker(const DownloadsTodayTracker &tracker);
+
+    // WSL Windows drive per-drive preferences (stored as /WindowsSubsystemLinux/drives).
+    QVector<WslDrivePreference> getWslDrives() const;
+    void setWslDrives(const QVector<WslDrivePreference> &drives);
 
     // Custom presets (stored under the "Presets" group as in the Python app).
     QStringList getCustomPresetNames(PresetPrefType type) const;

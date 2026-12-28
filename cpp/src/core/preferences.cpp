@@ -660,6 +660,52 @@ void Preferences::saveDownloadsTodayTracker(const DownloadsTodayTracker &tracker
     setDownloadsToday({tracker.date, QString::number(tracker.value)});
 }
 
+QVector<WslDrivePreference> Preferences::getWslDrives() const
+{
+    QVector<WslDrivePreference> drives;
+    settings_->beginGroup(QStringLiteral("WindowsSubsystemLinux"));
+    const int size = settings_->beginReadArray(QStringLiteral("drives"));
+    for (int i = 0; i < size; ++i) {
+        settings_->setArrayIndex(i);
+        const QStringList value = settings_->value(QStringLiteral("drive")).toStringList();
+        if (value.isEmpty())
+            continue;
+        WslDrivePreference pref;
+        pref.driveLetter = value.value(0);
+        pref.label = value.value(1);
+        pref.autoMount = value.value(2).compare(QLatin1String("true"), Qt::CaseInsensitive) == 0
+                         || value.value(2) == QLatin1String("1");
+        pref.autoUnmount =
+            value.value(3).compare(QLatin1String("true"), Qt::CaseInsensitive) == 0
+            || value.value(3) == QLatin1String("1");
+        drives.push_back(pref);
+    }
+    settings_->endArray();
+    settings_->endGroup();
+    return drives;
+}
+
+void Preferences::setWslDrives(const QVector<WslDrivePreference> &drives)
+{
+    settings_->beginGroup(QStringLiteral("WindowsSubsystemLinux"));
+    settings_->remove(QStringLiteral("drives"));
+    settings_->beginWriteArray(QStringLiteral("drives"));
+    int index = 0;
+    for (const WslDrivePreference &drive : drives) {
+        if (!drive.autoMount && !drive.autoUnmount)
+            continue;
+        settings_->setArrayIndex(index++);
+        settings_->setValue(QStringLiteral("drive"),
+                            QStringList{drive.driveLetter, drive.label,
+                                        drive.autoMount ? QStringLiteral("true")
+                                                        : QStringLiteral("false"),
+                                        drive.autoUnmount ? QStringLiteral("true")
+                                                          : QStringLiteral("false")});
+    }
+    settings_->endArray();
+    settings_->endGroup();
+}
+
 QStringList Preferences::getCustomPresetNames(PresetPrefType type) const
 {
     QStringList names;

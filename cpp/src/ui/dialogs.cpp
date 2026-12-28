@@ -24,6 +24,10 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QStackedWidget>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QRadioButton>
+#include <QTableWidget>
 #include <QSettings>
 #include <QStyle>
 #include <QTextBlock>
@@ -37,6 +41,7 @@
 #include <algorithm>
 
 #include "core/preferences.h"
+#include "core/wslutils.h"
 
 namespace {
 
@@ -242,6 +247,231 @@ void DidYouKnowDialog::closeEvent(QCloseEvent *event)
     settings.endGroup();
     event->accept();
     QDialog::closeEvent(event);
+}
+
+// ---------------------------------------------------------------------------
+// WslDriveDialog
+// ---------------------------------------------------------------------------
+
+namespace {
+int wslTableDriveRole()
+{
+    return Qt::UserRole + 1;
+}
+} // namespace
+
+WslDriveDialog::WslDriveDialog(Preferences &prefs, QWidget *parent)
+    : QDialog(parent)
+    , prefs_(prefs)
+{
+    setWindowTitle(tr("Windows Drives"));
+    resize(760, 420);
+
+    auto *layout = new QVBoxLayout(this);
+    autoMount_ = new QCheckBox(tr("Enable automatic mounting of Windows drives"), this);
+    autoMount_->setChecked(
+        prefs_.value(QStringLiteral("wsl_automount_removable_drives")).toBool());
+    layout->addWidget(autoMount_);
+
+    autoAll_ = new QRadioButton(tr("Automatically mount all Windows drives"), this);
+    autoManual_ = new QRadioButton(
+        tr("Only automatically mount Windows drives that are configured below"), this);
+    autoAll_->setChecked(
+        prefs_.value(QStringLiteral("wsl_automount_all_removable_drives")).toBool());
+    autoManual_->setChecked(!autoAll_->isChecked());
+    auto *radioLayout = new QVBoxLayout;
+    radioLayout->setContentsMargins(20, 0, 0, 8);
+    radioLayout->addWidget(autoAll_);
+    radioLayout->addWidget(autoManual_);
+    layout->addLayout(radioLayout);
+
+    table_ = new QTableWidget(this);
+    table_->setColumnCount(5);
+    table_->setHorizontalHeaderLabels({tr("Drive"), tr("Mount Point"), tr("Mounted"),
+                                       tr("Auto Mount"), tr("Auto Unmount")});
+    table_->verticalHeader()->setVisible(false);
+    table_->horizontalHeader()->setStretchLastSection(true);
+    table_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    layout->addWidget(table_, 1);
+
+    auto *hint = new QLabel(
+        tr("Select the drives to mount or unmount, then click Apply Pending Operations. "
+           "Automatic mount and unmount preferences are saved automatically."),
+        this);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    applyButton_ = buttons->addButton(tr("&Apply Pending Operations"),
+                                      QDialogButtonBox::ActionRole);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(applyButton_, &QPushButton::clicked, this, &WslDriveDialog::applyChanges);
+    layout->addWidget(buttons);
+
+    connect(autoMount_, &QCheckBox::toggled, this, [this](bool on) {
+        if (updating_)
+            return;
+        prefs_.setValue(QStringLiteral("wsl_automount_removable_drives"), on);
+        prefs_.sync();
+        autoAll_->setEnabled(on);
+        autoManual_->setEnabled(on);
+        for (int row = 0; row < table_->rowCount(); ++row) {
+            for (int col : {2, 3, 4}) {
+                if (auto *item = table_->item(row, col)) {
+                    bool enabled = on;
+                    if (col == 2 && item->data(Qt::UserRole).toBool())
+                        enabled = false;
+                    item->setFlags(enabled ? (item->flags() | Qt::ItemIsEnabled)
+                                                 | Qt::ItemIsUserCheckable
+                                           : item->flags() & ~Qt::ItemIsEnabled);
+                }
+            }
+        }
+    });
+    auto onModeChanged = [this]() {
+        if (updating_)
+            return;
+        prefs_.setValue(QStringLiteral("wsl_automount_all_removable_drives"),
+                        autoAll_->isChecked());
+        prefs_.sync();
+        table_->setEnabled(!autoAll_->isChecked());
+    };
+    connect(autoAll_, &QRadioButton::toggled, this, onModeChanged);
+    connect(autoManual_, &QRadioButton::toggled, this, onModeChanged);
+
+    rebuildTable();
+}
+
+void WslDriveDialog::rebuildTable()
+{
+    Wsl::clearDriveCache();
+    const QVector<WslDrive> drives = Wsl::windowsDrives();
+    const QVector<WslDrivePreference> saved = prefs_.getWslDrives();
+    table_->setRowCount(drives.size());
+    const bool enabled = autoMount_->isChecked();
+    for (int row = 0; row < drives.size(); ++row) {
+        WslDrive drive = drives.at(row);
+        for (const WslDrivePreference &pref : saved) {
+            if (pref.driveLetter == drive.driveLetter) {
+                drive.autoMount = pref.autoMount;
+                drive.autoUnmount = pref.autoUnmount;
+                break;
+            }
+        }
+        auto *driveItem = new QTableWidgetItem(
+            QStringLiteral("%1 (%2:)").arg(drive.label, drive.driveLetter));
+        driveItem->setData(wslTableDriveRole(), QVariant::fromValue(drive.driveLetter));
+        table_->setItem(row, 0, driveItem);
+        auto *mountItem = new QTableWidgetItem(
+            drive.mountPoint.isEmpty() ? tr("Not mounted") : drive.mountPoint);
+        table_->setItem(row, 1, mountItem);
+
+        auto *mountedItem = new QTableWidgetItem;
+        mountedItem->setFlags((enabled ? (mountedItem->flags() | Qt::ItemIsEnabled)
+                                       : mountedItem->flags() & ~Qt::ItemIsEnabled)
+                              | Qt::ItemIsUserCheckable);
+        mountedItem->setCheckState(drive.mountPoint.isEmpty() ? Qt::Unchecked : Qt::Checked);
+        mountedItem->setData(Qt::UserRole, drive.systemMounted);
+        if (drive.systemMounted)
+            mountedItem->setFlags(mountedItem->flags() & ~Qt::ItemIsEnabled);
+        table_->setItem(row, 2, mountedItem);
+
+        auto *autoMountItem = new QTableWidgetItem;
+        autoMountItem->setFlags((enabled ? (autoMountItem->flags() | Qt::ItemIsEnabled)
+                                         : autoMountItem->flags() & ~Qt::ItemIsEnabled)
+                                | Qt::ItemIsUserCheckable);
+        autoMountItem->setCheckState(drive.autoMount ? Qt::Checked : Qt::Unchecked);
+        table_->setItem(row, 3, autoMountItem);
+
+        auto *autoUnmountItem = new QTableWidgetItem;
+        autoUnmountItem->setFlags((enabled ? (autoUnmountItem->flags() | Qt::ItemIsEnabled)
+                                           : autoUnmountItem->flags() & ~Qt::ItemIsEnabled)
+                                  | Qt::ItemIsUserCheckable);
+        autoUnmountItem->setCheckState(drive.autoUnmount ? Qt::Checked : Qt::Unchecked);
+        table_->setItem(row, 4, autoUnmountItem);
+    }
+    table_->resizeColumnsToContents();
+    table_->setEnabled(!autoAll_->isChecked());
+    applyButton_->setEnabled(!drives.isEmpty());
+}
+
+bool WslDriveDialog::runWithPasswordPrompt(
+    const std::function<bool(const QString &, QString *)> &operation, QString *error)
+{
+    QString err;
+    if (operation(QString(), &err))
+        return true;
+    if (!err.contains(QStringLiteral("password"), Qt::CaseInsensitive)
+        && !err.contains(QStringLiteral("terminal is required"), Qt::CaseInsensitive)
+        && !err.contains(QStringLiteral("no tty present"), Qt::CaseInsensitive)
+        && !err.contains(QStringLiteral("a password is required"), Qt::CaseInsensitive)
+        && !err.contains(QStringLiteral("incorrect password"), Qt::CaseInsensitive)) {
+        if (error)
+            *error = err;
+        return false;
+    }
+    bool ok = false;
+    const QString password = QInputDialog::getText(this, tr("Mount Windows Drives"),
+                                                   tr("Enter your sudo password:"),
+                                                   QLineEdit::Password, QString(), &ok);
+    if (!ok)
+        return false;
+    if (operation(password, &err))
+        return true;
+    if (error)
+        *error = err;
+    return false;
+}
+
+void WslDriveDialog::applyChanges()
+{
+    const QVector<WslDrive> drives = Wsl::windowsDrives();
+    QVector<WslDrivePreference> prefs;
+    QStringList failures;
+    for (int row = 0; row < table_->rowCount() && row < drives.size(); ++row) {
+        WslDrive drive = drives.at(row);
+        const auto *mountedItem = table_->item(row, 2);
+        const auto *autoMountItem = table_->item(row, 3);
+        const auto *autoUnmountItem = table_->item(row, 4);
+        if (!mountedItem || !autoMountItem || !autoUnmountItem)
+            continue;
+        WslDrivePreference pref;
+        pref.driveLetter = drive.driveLetter;
+        pref.label = drive.label;
+        pref.autoMount = autoMountItem->checkState() == Qt::Checked;
+        pref.autoUnmount = autoUnmountItem->checkState() == Qt::Checked;
+        if (pref.autoMount || pref.autoUnmount)
+            prefs.push_back(pref);
+        const bool wantMounted = mountedItem->checkState() == Qt::Checked;
+        const bool isMounted = !drive.mountPoint.isEmpty();
+        if (wantMounted && !isMounted) {
+            QString error;
+            const bool ok = runWithPasswordPrompt(
+                [&drive](const QString &password, QString *err) {
+                    return Wsl::mountDrive(drive, Wsl::mountRoot(), password, err);
+                },
+                &error);
+            if (!ok && !error.isEmpty())
+                failures.append(tr("Mount %1:: %2").arg(drive.driveLetter, error));
+        } else if (!wantMounted && isMounted && !drive.systemMounted) {
+            QString error;
+            const bool ok = runWithPasswordPrompt(
+                [&drive](const QString &password, QString *err) {
+                    return Wsl::unmountDrive(drive, password, err);
+                },
+                &error);
+            if (!ok && !error.isEmpty())
+                failures.append(tr("Unmount %1:: %2").arg(drive.driveLetter, error));
+        }
+    }
+    prefs_.setWslDrives(prefs);
+    prefs_.sync();
+    rebuildTable();
+    if (!failures.isEmpty()) {
+        QMessageBox::warning(this, tr("Windows Drives"), failures.join(QLatin1Char('\n')));
+    }
+    emit drivesChanged();
 }
 
 // ---------------------------------------------------------------------------

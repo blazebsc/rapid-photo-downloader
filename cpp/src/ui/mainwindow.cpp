@@ -63,12 +63,15 @@
 
 #include <algorithm>
 
+#include "core/automount.h"
 #include "core/cache.h"
 #include "core/deviceactions.h"
 #include "core/devicefactory.h"
 #include "core/exiftoolprocess.h"
 #include "core/history.h"
+#include "core/iosutils.h"
 #include "core/preferences.h"
+#include "core/wslutils.h"
 #include "ui/dialogs.h"
 #include "ui/originalwidgets.h"
 #include "ui/panels.h"
@@ -747,6 +750,13 @@ void MainWindow::setupMenus()
                                         QKeySequence(Qt::CTRL | Qt::Key_P), this,
                                         &MainWindow::showPreferences);
     prefsAct->setObjectName(QStringLiteral("preferencesAct"));
+    if (Wsl::isWsl2()) {
+        QAction *wslAct = menu->addAction(tr("Windows &Drives..."),
+                                         QKeySequence(Qt::CTRL | Qt::Key_D), this,
+                                         &MainWindow::showWslDrivesDialog);
+        wslAct->setObjectName(QStringLiteral("wslDrivesAct"));
+        wslDrivesAction_ = wslAct;
+    }
     menu->addSeparator();
     menu->addAction(tr("Error Log..."), this, &MainWindow::showErrorLog);
     menu->addAction(tr("Clear Completed Downloads"), this, &MainWindow::clearCompletedDownloads);
@@ -814,6 +824,15 @@ void MainWindow::refreshDevices()
 {
     if (downloading_ || shuttingDown_ || anyScanning())
         return;
+
+#if defined(Q_OS_LINUX)
+    if (core_.prefs().value(QStringLiteral("auto_mount")).toBool())
+        autoMountRemovableVolumes();
+    if (Wsl::isWsl2()
+        && core_.prefs().value(QStringLiteral("wsl_automount_removable_drives")).toBool()) {
+        autoMountWslDrives();
+    }
+#endif
 
     QVector<DeviceInfo> found =
         core_.prefs().deviceAutodetection() ? core_.discoverDevices() : QVector<DeviceInfo>{};
@@ -1017,7 +1036,8 @@ void MainWindow::startScanForSource(const QString &uri)
     }
     updateStatusAndProgress();
 
-    const bool readMetadata = source->info.kind == DeviceKind::Volume;
+    const bool readMetadata = source->info.kind == DeviceKind::Volume
+                              || source->info.uri.startsWith(QLatin1String("ios://"));
     QThread *thread = QThread::create([this, uri, opts, cancelFlag, readMetadata]() {
         AppCore workerCore(opts);
         ScanResult result = workerCore.scan(uri, readMetadata, *cancelFlag);
@@ -1257,6 +1277,8 @@ void MainWindow::onTimelineFilesSelected(const QStringList &keys)
 
 void MainWindow::startThumbnailJobs(const QVector<ThumbJob> &jobs)
 {
+    if (jobs.isEmpty())
+        return;
     const AppCore::Options opts = options_;
     std::shared_ptr<std::atomic_bool> shutdown = shutdownFlag_;
 
@@ -1267,13 +1289,21 @@ void MainWindow::startThumbnailJobs(const QVector<ThumbJob> &jobs)
     }
     updateStatusAndProgress();
 
-    const bool remoteBatch = !jobs.isEmpty() && jobs.first().remote;
-    QThread *thread = QThread::create([this, jobs, opts, shutdown, remoteBatch]() {
-        QSet<QString> sourcesInBatch;
-        for (const ThumbJob &job : jobs)
-            sourcesInBatch.insert(job.sourceUri);
+    QSet<QString> sourcesInBatch;
+    for (const ThumbJob &job : jobs)
+        sourcesInBatch.insert(job.sourceUri);
 
-        if (remoteBatch) {
+    const bool remoteBatch = jobs.first().remote;
+
+    auto finishSources = [this, sourcesInBatch]() {
+        for (const QString &uri : sourcesInBatch) {
+            QMetaObject::invokeMethod(
+                this, [this, uri]() { onThumbnailsFinished(uri); }, Qt::QueuedConnection);
+        }
+    };
+
+    if (remoteBatch) {
+        QThread *thread = QThread::create([this, jobs, shutdown]() {
             const QString cacheDir =
                 QDir(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation))
                     .filePath(QStringLiteral("rapid-photo-downloader/camera-thumbnails"));
@@ -1320,48 +1350,75 @@ void MainWindow::startThumbnailJobs(const QVector<ThumbJob> &jobs)
                     this, [this, uri = job.sourceUri]() { onThumbnailProgress(uri); },
                     Qt::QueuedConnection);
             }
-        } else {
-            Thumbnailer thumbnails(true, true, opts.thumbnailCacheDir, opts.fdoBaseDir);
-            std::unique_ptr<Preferences> prefs =
-                opts.preferencesIni.isEmpty() ? std::make_unique<Preferences>()
-                                              : std::make_unique<Preferences>(opts.preferencesIni);
-            ExifToolProcess exifTool;
-            ExifToolProcess *et = nullptr;
-            if (opts.openExifTool && exifTool.start())
-                et = &exifTool;
+        });
+        connect(thread, &QThread::finished, this, [finishSources]() { finishSources(); });
+        trackThread(thread);
+        return;
+    }
 
-            ThumbnailOptions to;
-            to.useThumbnailCache = prefs->useThumbnailCache();
-            to.writeFdoThumbnails = false;
-            to.exifTool = et;
-            to.forceExifTool = prefs->value(QStringLiteral("force_exiftool")).toBool();
+    auto runLocalSubset = [this, opts, shutdown](const QVector<ThumbJob> &subset) {
+        Thumbnailer thumbnails(true, true, opts.thumbnailCacheDir, opts.fdoBaseDir);
+        std::unique_ptr<Preferences> prefs =
+            opts.preferencesIni.isEmpty() ? std::make_unique<Preferences>()
+                                          : std::make_unique<Preferences>(opts.preferencesIni);
+        ExifToolProcess exifTool;
+        ExifToolProcess *et = nullptr;
+        if (opts.openExifTool && exifTool.start())
+            et = &exifTool;
 
-            for (const ThumbJob &job : jobs) {
-                if (shutdown->load())
-                    break;
-                ThumbnailResult result =
-                    thumbnails.generate(job.localPath, job.kind, job.size, job.mtime, to);
-                if (result.success && !result.thumbnail.isNull()) {
-                    const QImage image = result.thumbnail;
-                    QMetaObject::invokeMethod(
-                        this,
-                        [this, uri = job.sourceUri, path = job.sourcePath, image]() {
-                            applyThumbnail(uri, path, image);
-                        },
-                        Qt::QueuedConnection);
-                }
+        ThumbnailOptions to;
+        to.useThumbnailCache = prefs->useThumbnailCache();
+        to.writeFdoThumbnails = false;
+        to.exifTool = et;
+        to.forceExifTool = prefs->value(QStringLiteral("force_exiftool")).toBool();
+
+        for (const ThumbJob &job : subset) {
+            if (shutdown->load())
+                break;
+            ThumbnailResult result =
+                thumbnails.generate(job.localPath, job.kind, job.size, job.mtime, to);
+            if (result.success && !result.thumbnail.isNull()) {
+                const QImage image = result.thumbnail;
                 QMetaObject::invokeMethod(
-                    this, [this, uri = job.sourceUri]() { onThumbnailProgress(uri); },
+                    this,
+                    [this, uri = job.sourceUri, path = job.sourcePath, image]() {
+                        applyThumbnail(uri, path, image);
+                    },
                     Qt::QueuedConnection);
             }
-        }
-        for (const QString &uri : sourcesInBatch) {
             QMetaObject::invokeMethod(
-                this, [this, uri]() { onThumbnailsFinished(uri); },
+                this, [this, uri = job.sourceUri]() { onThumbnailProgress(uri); },
                 Qt::QueuedConnection);
         }
-    });
-    trackThread(thread);
+    };
+
+    int configuredCores = qMax(1, core_.prefs().maxCpuCores());
+    const int ideal = QThread::idealThreadCount();
+    if (ideal > 0)
+        configuredCores = qMin(configuredCores, ideal);
+    const int workerCount = qBound(1, configuredCores, static_cast<int>(jobs.size()));
+    if (workerCount <= 1) {
+        QThread *thread = QThread::create([runLocalSubset, jobs, finishSources]() {
+            runLocalSubset(jobs);
+            finishSources();
+        });
+        trackThread(thread);
+        return;
+    }
+
+    auto remaining = std::make_shared<std::atomic<int>>(workerCount);
+    for (int worker = 0; worker < workerCount; ++worker) {
+        QVector<ThumbJob> subset;
+        for (int i = worker; i < jobs.size(); i += workerCount)
+            subset.push_back(jobs.at(i));
+        QThread *thread = QThread::create(
+            [runLocalSubset, subset, remaining, finishSources]() {
+                runLocalSubset(subset);
+                if (remaining->fetch_sub(1, std::memory_order_acq_rel) == 1)
+                    finishSources();
+            });
+        trackThread(thread);
+    }
 }
 
 void MainWindow::applyThumbnail(const QString &uri, const QString &sourcePath,
@@ -2789,6 +2846,114 @@ void MainWindow::checkShowSystemFolders()
     }
 }
 
+void MainWindow::autoMountRemovableVolumes()
+{
+#if defined(Q_OS_LINUX)
+    const QVector<UnmountedVolume> volumes = discoverUnmountedRemovableVolumes();
+    for (const UnmountedVolume &volume : volumes) {
+        if (autoMountAttempted_.contains(volume.path))
+            continue;
+        autoMountAttempted_.insert(volume.path);
+        QString mountPoint;
+        QString error;
+        if (autoMountVolume(volume, &mountPoint, &error)) {
+            setStatusMessage(tr("Mounted %1 at %2")
+                                 .arg(volume.label.isEmpty() ? volume.name : volume.label,
+                                      mountPoint),
+                             5000);
+        } else {
+            qWarning("Could not automatically mount %s: %s", qPrintable(volume.path),
+                     qPrintable(error));
+        }
+    }
+#endif
+}
+
+void MainWindow::autoMountWslDrives()
+{
+#if defined(Q_OS_LINUX)
+    if (!Wsl::isWsl2())
+        return;
+    const QVector<WslDrive> drives = Wsl::windowsDrives();
+    const QVector<WslDrivePreference> saved = core_.prefs().getWslDrives();
+    const bool automountAll =
+        core_.prefs().value(QStringLiteral("wsl_automount_all_removable_drives")).toBool();
+    bool mountedAny = false;
+    for (const WslDrive &drive : drives) {
+        if (!drive.mountPoint.isEmpty())
+            continue;
+        bool allowed = automountAll;
+        if (!allowed) {
+            for (const WslDrivePreference &pref : saved) {
+                if (pref.driveLetter == drive.driveLetter && pref.autoMount) {
+                    allowed = true;
+                    break;
+                }
+            }
+        }
+        if (!allowed || wslMountAttempted_.contains(drive.driveLetter))
+            continue;
+        wslMountAttempted_.insert(drive.driveLetter);
+        QString error;
+        if (!Wsl::mountDrive(drive, Wsl::mountRoot(), QString(), &error)) {
+            qWarning("Could not automatically mount Windows drive %s: %s",
+                     qPrintable(drive.driveLetter), qPrintable(error));
+            continue;
+        }
+        mountedAny = true;
+        setStatusMessage(tr("Mounted Windows drive %1 (%2:)")
+                             .arg(drive.label, drive.driveLetter),
+                         5000);
+    }
+    if (mountedAny)
+        Wsl::clearDriveCache();
+#endif
+}
+
+void MainWindow::showWslDrivesDialog()
+{
+    WslDriveDialog dialog(core_.prefs(), this);
+    connect(&dialog, &WslDriveDialog::drivesChanged, this, [this]() {
+        Wsl::clearDriveCache();
+        refreshDevices();
+    });
+    dialog.exec();
+    Wsl::clearDriveCache();
+    refreshDevices();
+}
+
+void MainWindow::unmountWslDrivesAtExit()
+{
+#if defined(Q_OS_LINUX)
+    if (!Wsl::isWsl2())
+        return;
+    if (!core_.prefs().value(QStringLiteral("wsl_automount_removable_drives")).toBool())
+        return;
+    const bool automountAll =
+        core_.prefs().value(QStringLiteral("wsl_automount_all_removable_drives")).toBool();
+    const QVector<WslDrivePreference> saved = core_.prefs().getWslDrives();
+    for (const WslDrive &drive : Wsl::windowsDrives()) {
+        if (drive.mountPoint.isEmpty() || drive.systemMounted)
+            continue;
+        bool shouldUnmount = automountAll;
+        if (!shouldUnmount) {
+            for (const WslDrivePreference &pref : saved) {
+                if (pref.driveLetter == drive.driveLetter && pref.autoUnmount) {
+                    shouldUnmount = true;
+                    break;
+                }
+            }
+        }
+        if (!shouldUnmount)
+            continue;
+        QString error;
+        if (!Wsl::unmountDrive(drive, QString(), &error))
+            qWarning("Could not unmount Windows drive %s at exit: %s",
+                     qPrintable(drive.driveLetter), qPrintable(error));
+    }
+#endif
+}
+
 void MainWindow::checkMissingLibraries()
 {
     if (!core_.prefs().value(QStringLiteral("warn_broken_or_missing_libraries")).toBool())
@@ -2959,10 +3124,32 @@ void MainWindow::handleAutoUnmount(const QSet<QString> &failedUris)
         if (failedUris.contains(uri))
             continue;
         SourceEntry *source = findSource(uri);
-        if (!source || source->info.kind != DeviceKind::Volume)
+        if (!source)
+            continue;
+        if (source->info.uri.startsWith(QLatin1String("ios://"))) {
+            const QString udid = QString::fromUtf8(
+                QByteArray::fromPercentEncoding(source->info.uri.mid(6).toUtf8()));
+            const Result<QString> result = iosUnmountDevice(udid);
+            if (result.ok())
+                appendLog(*result.value);
+            else
+                appendLog(result.error);
+            continue;
+        }
+        if (source->info.kind != DeviceKind::Volume)
             continue;
         if (uri == thisComputerUri_)
             continue;
+        const QString localPath = QUrl(source->info.uri).toLocalFile();
+        if (Wsl::isWsl2() && !localPath.isEmpty()
+            && localPath.startsWith(Wsl::mountRoot() + QLatin1Char('/'))) {
+            QString error;
+            if (Wsl::unmountMountPoint(localPath, QString(), &error))
+                appendLog(tr("Unmounted %1").arg(source->info.displayName));
+            else
+                appendLog(tr("Could not unmount %1: %2").arg(source->info.displayName, error));
+            continue;
+        }
         const Result<QString> result = unmountOrEjectDevice(source->info);
         if (result.ok()) {
             setStatusMessage(*result.value, 5000);
@@ -2990,6 +3177,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
 {
     shuttingDown_ = true;
     shutdownFlag_->store(true);
+    iosUnmountAllDevices();
+    unmountWslDrivesAtExit();
     foldersPreview_.clear();
     if (deviceTimer_)
         deviceTimer_->stop();

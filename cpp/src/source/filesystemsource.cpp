@@ -6,9 +6,9 @@
 #include <QStorageInfo>
 #include <QUrl>
 
-FilesystemSource::FilesystemSource(const QString &rootPath)
+FilesystemSource::FilesystemSource(const QString &rootPath, const DeviceInfo *overrideInfo)
     : rootPath_(QDir(rootPath).absolutePath())
-    , info_(makeDeviceInfo(rootPath_))
+    , info_(overrideInfo ? *overrideInfo : makeDeviceInfo(rootPath_))
 {
 }
 
@@ -19,6 +19,16 @@ Result<std::unique_ptr<FilesystemSource>> FilesystemSource::create(const QString
             QStringLiteral("Folder does not exist: %1").arg(rootPath));
     return Result<std::unique_ptr<FilesystemSource>>::success(
         std::make_unique<FilesystemSource>(rootPath));
+}
+
+Result<std::unique_ptr<FilesystemSource>> FilesystemSource::create(const QString &rootPath,
+                                                                    const DeviceInfo &overrideInfo)
+{
+    if (!QDir(rootPath).exists())
+        return Result<std::unique_ptr<FilesystemSource>>::failure(
+            QStringLiteral("Folder does not exist: %1").arg(rootPath));
+    return Result<std::unique_ptr<FilesystemSource>>::success(
+        std::make_unique<FilesystemSource>(rootPath, &overrideInfo));
 }
 
 Status FilesystemSource::removeFile(const RemoteFile &file)

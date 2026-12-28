@@ -224,6 +224,10 @@ ThumbnailCacheSql::ThumbnailCacheSql(bool createTableIfNotExists, const QString 
     db_ = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName_);
     db_.setDatabaseName(databasePath());
     dbOpen_ = db_.open();
+    if (dbOpen_) {
+        QSqlQuery pragma(db_);
+        pragma.exec(QStringLiteral("PRAGMA busy_timeout=5000"));
+    }
     if (dbOpen_ && createTableIfNotExists)
         updateTable(false);
 }

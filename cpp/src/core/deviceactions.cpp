@@ -6,6 +6,9 @@
 #include <QStorageInfo>
 #include <QUrl>
 
+#include "core/iosutils.h"
+#include "core/wslutils.h"
+
 namespace {
 bool runCommand(const QString &program, const QStringList &args, QString *output)
 {
@@ -29,6 +32,19 @@ bool runCommand(const QString &program, const QStringList &args, QString *output
 
 Result<QString> unmountOrEjectDevice(const DeviceInfo &info)
 {
+    if (info.uri.startsWith(QLatin1String("ios://"))) {
+#if defined(Q_OS_LINUX)
+        const QString udid =
+            QString::fromUtf8(QByteArray::fromPercentEncoding(info.uri.mid(6).toUtf8()));
+        const Result<QString> result = iosUnmountDevice(udid);
+        if (result.ok())
+            return Result<QString>::success(QStringLiteral("Unmounted %1").arg(info.displayName));
+        return result;
+#else
+        return Result<QString>::failure(
+            QStringLiteral("iOS device unmounting is only supported on Linux"));
+#endif
+    }
     if (info.kind != DeviceKind::Volume)
         return Result<QString>::failure(
             QStringLiteral("Unmounting cameras and phones is not supported on this platform"));
@@ -39,6 +55,16 @@ Result<QString> unmountOrEjectDevice(const DeviceInfo &info)
 
     QString error;
 #if defined(Q_OS_LINUX)
+    if (Wsl::isWsl2()) {
+        const QString wslRoot = Wsl::mountRoot();
+        if (path.startsWith(wslRoot + QLatin1Char('/'))) {
+            if (Wsl::unmountMountPoint(path, QString(), &error))
+                return Result<QString>::success(
+                    QStringLiteral("Unmounted %1").arg(info.displayName));
+            return Result<QString>::failure(
+                QStringLiteral("Could not unmount %1: %2").arg(info.displayName, error));
+        }
+    }
     // 1. GVFS / udisks mounted volume via gio
     if (runCommand(QStringLiteral("gio"),
                    {QStringLiteral("mount"), QStringLiteral("-u"), info.uri}, &error))
