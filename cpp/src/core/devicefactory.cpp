@@ -119,6 +119,7 @@ QVector<DeviceInfo> discoverDevices(bool onlyExternalMounts)
         if (!mediaMount)
             continue;
         DeviceInfo info = FilesystemSource::makeDeviceInfo(root);
+#if defined(Q_OS_LINUX)
         if (onWsl && root.startsWith(wslRoot + QLatin1Char('/'))) {
             const QString letter = QFileInfo(root).fileName().toUpper();
             for (const WslDrive &drive : Wsl::windowsDrives()) {
@@ -129,6 +130,7 @@ QVector<DeviceInfo> discoverDevices(bool onlyExternalMounts)
                 }
             }
         }
+#endif
         appendUnique(devices, seen, {info});
 #endif
     }
