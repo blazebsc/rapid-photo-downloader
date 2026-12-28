@@ -1,7 +1,9 @@
 #include "ui/originalwidgets.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QEvent>
+#include <QItemSelectionModel>
 #include <QFontMetrics>
 #include <QFontMetricsF>
 #include <QHBoxLayout>
@@ -560,6 +562,20 @@ void ThumbnailDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opt
         painter->restore();
     }
 
+    // Audio sidecar icon in the footer (as in thumbnaildisplay.py).
+    if (index.data(rpd::AudioRole).toBool()) {
+        const QPixmap audioPm =
+            rpd::iconPixmap(QStringLiteral(":/assets/thumbnail/audio.svg"), QSize(16, 16),
+                            option.widget ? option.widget : nullptr, false);
+        if (!audioPm.isNull()) {
+            painter->save();
+            if (previouslyDownloaded && !checked)
+                painter->setOpacity(0.5);
+            painter->drawPixmap(card.x() + (180 - 16) / 2, card.y() + 173, audioPm);
+            painter->restore();
+        }
+    }
+
     // Extension badge at the bottom right of the card.
     const QString extension = index.data(kExtensionRole).toString().toUpper();
     if (!extension.isEmpty()) {
@@ -622,10 +638,34 @@ bool ThumbnailDelegate::editorEvent(QEvent *event, QAbstractItemModel *model,
     }
     if (!toggle)
         return false;
+    if (index.data(rpd::DownloadedRole).toBool() || index.data(rpd::FailedRole).toBool())
+        return false;
+
     const Qt::CheckState current =
         static_cast<Qt::CheckState>(model->data(index, Qt::CheckStateRole).toInt());
-    model->setData(index, current == Qt::Checked ? Qt::Unchecked : Qt::Checked,
-                   Qt::CheckStateRole);
+    const Qt::CheckState newState = current == Qt::Checked ? Qt::Unchecked : Qt::Checked;
+
+    // Mirror the original setModelData(): if the clicked file is part of a multi-selection,
+    // apply the new state to every selected file; otherwise select only the clicked file.
+    const QAbstractItemView *constView = qobject_cast<const QAbstractItemView *>(option.widget);
+    if (!constView && option.widget)
+        constView = qobject_cast<const QAbstractItemView *>(option.widget->parentWidget());
+    QAbstractItemView *view = const_cast<QAbstractItemView *>(constView);
+    if (view && view->selectionModel()) {
+        const QModelIndexList selected = view->selectionModel()->selectedIndexes();
+        if (!selected.isEmpty()) {
+            if (selected.contains(index)) {
+                for (const QModelIndex &idx : selected)
+                    model->setData(idx, newState, Qt::CheckStateRole);
+                return true;
+            }
+            view->selectionModel()->select(
+                index, QItemSelectionModel::ClearAndSelect);
+        } else {
+            view->selectionModel()->select(index, QItemSelectionModel::Select);
+        }
+    }
+    model->setData(index, newState, Qt::CheckStateRole);
     return true;
 }
 

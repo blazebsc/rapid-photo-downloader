@@ -48,6 +48,8 @@ BackupSettings BackupManager::settingsFromPreferences(const Preferences &prefs)
     settings.videoBackupIdentifier = prefs.videoBackupIdentifier();
     settings.overwriteDuplicates = prefs.backupDuplicateOverwrite();
     settings.verifyFile = prefs.verifyFile();
+    settings.warnFsMetadataError =
+        prefs.value(QStringLiteral("warn_fs_metadata_error")).toBool();
     return settings;
 }
 
@@ -222,6 +224,28 @@ BackupResult BackupManager::backupOne(const DownloadResult &download,
     }
 
     result.success = true;
+    if (settings_.warnFsMetadataError) {
+        const QFileInfo srcInfo(download.finalPath);
+        QFile backupFile(backupFull);
+        if (backupFile.open(QIODevice::ReadOnly)) {
+            const qint64 expected = srcInfo.lastModified().toMSecsSinceEpoch();
+            const qint64 actual =
+                backupFile.fileTime(QFileDevice::FileModificationTime).toMSecsSinceEpoch();
+            if (qAbs(actual - expected) > 2000) {
+                backupFile.setFileTime(srcInfo.lastModified(),
+                                       QFileDevice::FileModificationTime);
+                if (qAbs(backupFile.fileTime(QFileDevice::FileModificationTime)
+                             .toMSecsSinceEpoch()
+                         - expected)
+                    > 2000) {
+                    result.warnings.append(
+                        QStringLiteral("An error occurred setting a file's filesystem "
+                                       "metadata on the backup filesystem: %1")
+                            .arg(backupFull));
+                }
+            }
+        }
+    }
     return result;
 }
 

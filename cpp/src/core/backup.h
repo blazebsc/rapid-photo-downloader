@@ -23,6 +23,7 @@ struct BackupSettings {
     QString videoBackupIdentifier;
     bool overwriteDuplicates = false;
     bool verifyFile = false;
+    bool warnFsMetadataError = false;
 };
 
 struct BackupResult {

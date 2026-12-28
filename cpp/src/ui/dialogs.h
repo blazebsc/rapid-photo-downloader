@@ -35,6 +35,20 @@ private:
     int index_ = 0;
 };
 
+// Port of raphodo/ui/aboutdialog.py (splash-screen styled About window).
+class AboutDialog : public QDialog
+{
+    Q_OBJECT
+public:
+    explicit AboutDialog(QWidget *parent = nullptr);
+
+private:
+    void showPage(int index);
+    class QStackedWidget *stack_ = nullptr;
+    class QPushButton *creditsButton_ = nullptr;
+    class QPushButton *translatorsButton_ = nullptr;
+};
+
 // Port of raphodo/errorlog.py (Error Reports window with HTML log and find bar).
 class ErrorReportDialog : public QDialog
 {
@@ -72,3 +86,15 @@ private:
 
 // Checks GitHub releases for a newer version; silent=false reports result/errors.
 void checkForNewVersion(QWidget *parent, const Preferences &prefs, bool silent);
+
+struct RememberResult {
+    bool accepted = false;
+    bool remember = false;
+};
+
+// Port of raphodo/ui/rememberthisdialog.py: Yes/No (or OK) prompt with a remember checkbox.
+RememberResult showRememberDialog(QWidget *parent, const QString &title,
+                                  const QString &message, const QString &rememberText,
+                                  bool yesNo = true,
+                                  const QString &iconResource =
+                                      QStringLiteral(":/assets/rapid-photo-downloader.svg"));

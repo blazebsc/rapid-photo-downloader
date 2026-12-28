@@ -46,6 +46,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QStyle>
 #include <QStyleOption>
 #include <QStyleOptionButton>
@@ -62,6 +63,7 @@
 
 #include <algorithm>
 
+#include "core/cache.h"
 #include "core/deviceactions.h"
 #include "core/devicefactory.h"
 #include "core/exiftoolprocess.h"
@@ -151,6 +153,73 @@ QString joinDeviceNames(const QStringList &names)
         return QObject::tr("%1 and %2").arg(names.at(0), names.at(1));
     QStringList head = names.mid(0, names.size() - 1);
     return QObject::tr("%1 and %2").arg(head.join(QStringLiteral(", ")), names.last());
+}
+
+void sendDesktopNotification(const QString &title, const QString &body)
+{
+    const QString safeTitle = title;
+    const QString safeBody = body;
+#if defined(Q_OS_LINUX)
+    const QString notify = QStandardPaths::findExecutable(QStringLiteral("notify-send"));
+    if (!notify.isEmpty()) {
+        QProcess::startDetached(notify,
+                                {QStringLiteral("-a"), QStringLiteral("Rapid Photo Downloader"),
+                                 QStringLiteral("-i"), QStringLiteral("rapid-photo-downloader"),
+                                 safeTitle, safeBody});
+    }
+#elif defined(Q_OS_MACOS)
+    const QString escapedTitle =
+        QString(safeTitle).replace(QLatin1Char('\\'), QStringLiteral("\\\\"))
+            .replace(QLatin1Char('"'), QStringLiteral("\\\""));
+    const QString escapedBody =
+        QString(safeBody).replace(QLatin1Char('\\'), QStringLiteral("\\\\"))
+            .replace(QLatin1Char('"'), QStringLiteral("\\\""))
+            .replace(QLatin1Char('\n'), QStringLiteral("\\n"));
+    QProcess::startDetached(QStringLiteral("osascript"),
+                            {QStringLiteral("-e"),
+                             QStringLiteral("display notification \"%1\" with title \"%2\"")
+                                 .arg(escapedBody, escapedTitle)});
+#else
+    Q_UNUSED(safeTitle);
+    Q_UNUSED(safeBody);
+#endif
+}
+
+bool folderIsWritable(const QString &path, qint64 requiredBytes = 0)
+{
+    if (path.trimmed().isEmpty())
+        return false;
+    const QFileInfo info(path);
+    if (!info.isDir() || !info.isWritable())
+        return false;
+    if (requiredBytes > 0) {
+        const QStorageInfo storage(path);
+        if (storage.isValid() && storage.isReady()
+            && storage.bytesAvailable() + 4096 < requiredBytes) {
+            return false;
+        }
+    }
+    return true;
+}
+
+QString formatRemainingTime(int secs, bool detailed)
+{
+    if (secs < 4)
+        return QObject::tr("A few seconds");
+    if (detailed) {
+        if (secs >= 3600)
+            return QObject::tr("%1 h %2 min %3 sec").arg(secs / 3600).arg((secs % 3600) / 60).arg(secs % 60);
+        if (secs >= 60)
+            return QObject::tr("%1 min %2 sec").arg(secs / 60).arg(secs % 60);
+        return QObject::tr("%1 sec").arg(secs);
+    }
+    if (secs >= 86400)
+        return QObject::tr("%1 days").arg(qRound(secs / 86400.0));
+    if (secs >= 3600)
+        return QObject::tr("%1 hours").arg(qRound(secs / 3600.0));
+    if (secs >= 60)
+        return QObject::tr("%1 minutes").arg(qRound(secs / 60.0));
+    return QObject::tr("%1 seconds").arg(secs);
 }
 
 QString formatFileTypeCounts(int photos, int videos)
@@ -255,6 +324,23 @@ MainWindow::MainWindow(const AppCore::Options &options, QWidget *parent)
         resize(w, h);
     }
 
+    {
+        const bool purge = core_.prefs().value(QStringLiteral("purge_thumbnails")).toBool();
+        const bool optimize = core_.prefs().value(QStringLiteral("optimize_thumbnail_db")).toBool();
+        if (purge) {
+            ThumbnailCacheSql cache(true);
+            cache.purgeCache();
+            core_.prefs().setValue(QStringLiteral("purge_thumbnails"), false);
+            core_.prefs().sync();
+        } else if (optimize) {
+            ThumbnailCacheSql cache(true);
+            cache.optimize();
+            core_.prefs().setValue(QStringLiteral("optimize_thumbnail_db"), false);
+            core_.prefs().sync();
+        }
+    }
+
+    checkShowSystemFolders();
     setupUi();
     setupMenus();
     applyThemeFromPrefs();
@@ -302,6 +388,10 @@ MainWindow::MainWindow(const AppCore::Options &options, QWidget *parent)
     }
     scheduleSurveyPrompt();
     launchVersionCheck(true);
+    QTimer::singleShot(350, this, [this]() {
+        if (!shuttingDown_)
+            checkMissingLibraries();
+    });
 }
 
 MainWindow::~MainWindow()
@@ -596,7 +686,7 @@ void MainWindow::setupUi()
             [this](bool on) { selectAllType(FileKind::Photo, on); });
     connect(videosCheck_, &QCheckBox::toggled, this,
             [this](bool on) { selectAllType(FileKind::Video, on); });
-    connect(downloadButton_, &QPushButton::clicked, this, &MainWindow::startDownload);
+    connect(downloadButton_, &QPushButton::clicked, this, &MainWindow::onDownloadButtonClicked);
     connect(cancelButton_, &QPushButton::clicked, this, &MainWindow::cancelDownload);
     connect(grid_, &QListWidget::itemChanged, this, [this](QListWidgetItem *) {
         if (!updatingGrid_) {
@@ -630,6 +720,10 @@ void MainWindow::setupUi()
     connect(sourcePanel_, &SourcePanel::deviceSelected, this, &MainWindow::onDeviceSelected);
     connect(sourcePanel_, &SourcePanel::showSystemFoldersToggled, this,
             &MainWindow::handleShowSystemFolders);
+    connect(sourcePanel_, &SourcePanel::deviceIgnoreRequested, this,
+            &MainWindow::handleDeviceIgnore);
+    connect(sourcePanel_, &SourcePanel::deviceRescanRequested, this,
+            &MainWindow::handleDeviceRescan);
     connect(destinationPanel_, &DestinationPanel::showSystemFoldersToggled, this,
             &MainWindow::handleShowSystemFolders);
     connect(jobCodePanel_, &JobCodePanel::jobCodeApplied, this,
@@ -643,13 +737,16 @@ void MainWindow::setupUi()
 void MainWindow::setupMenus()
 {
     auto *menu = new QMenu(this);
-    QAction *downloadAct = menu->addAction(tr("Download"), this, &MainWindow::startDownload);
+    QAction *downloadAct = menu->addAction(tr("Download"), this, &MainWindow::onDownloadButtonClicked);
+    downloadAct->setObjectName(QStringLiteral("downloadAct"));
     downloadAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return));
     QAction *cancelAct = menu->addAction(tr("Cancel Download"), this, &MainWindow::cancelDownload);
     cancelAct->setObjectName(QStringLiteral("cancelDownloadAct"));
     cancelAct->setVisible(false);
-    menu->addAction(tr("Preferences..."), QKeySequence(Qt::CTRL | Qt::Key_P), this,
-                    &MainWindow::showPreferences);
+    QAction *prefsAct = menu->addAction(tr("Preferences..."),
+                                        QKeySequence(Qt::CTRL | Qt::Key_P), this,
+                                        &MainWindow::showPreferences);
+    prefsAct->setObjectName(QStringLiteral("preferencesAct"));
     menu->addSeparator();
     menu->addAction(tr("Error Log..."), this, &MainWindow::showErrorLog);
     menu->addAction(tr("Clear Completed Downloads"), this, &MainWindow::clearCompletedDownloads);
@@ -720,6 +817,15 @@ void MainWindow::refreshDevices()
 
     QVector<DeviceInfo> found =
         core_.prefs().deviceAutodetection() ? core_.discoverDevices() : QVector<DeviceInfo>{};
+    {
+        QVector<DeviceInfo> filtered;
+        filtered.reserve(found.size());
+        for (const DeviceInfo &info : found) {
+            if (!temporarilyIgnoredUris_.contains(info.uri))
+                filtered.push_back(info);
+        }
+        found = std::move(filtered);
+    }
     for (DeviceInfo &info : found) {
         if (SourceEntry *s = findSource(info.uri)) {
             if (info.capacityBytes <= 0 && s->info.capacityBytes > 0) {
@@ -762,6 +868,8 @@ void MainWindow::refreshDevices()
     }
     rebuildSourceIndex();
     sourcePanel_->setDevices(found);
+    if (!newUris.isEmpty() && initialDeviceRefreshDone_)
+        handleCompletedDownloadsOnNewDevice();
     // setDevices() resets card storage from discover() which lacks per-scan counts;
     // restore scanned file/count statistics for devices that have already been scanned.
     for (const SourceEntry &source : sources_) {
@@ -782,6 +890,7 @@ void MainWindow::refreshDevices()
     }
     updateSourceButtonLabel();
     updateSelectionSummary();
+    initialDeviceRefreshDone_ = true;
 }
 
 void MainWindow::selectPath(const QString &path)
@@ -948,6 +1057,12 @@ void MainWindow::onScanFinished(const QString &uri, const ScanResult &result)
         return;
     }
 
+    for (const QString &path : result.unhandledFiles) {
+        appendLog(tr("Encountered unhandled file %1. It will not be downloaded.").arg(path));
+    }
+    for (const QString &path : result.zeroLengthFiles) {
+        appendLog(tr("Zero length file %1 will not be downloaded.").arg(path));
+    }
     if (result.capacityBytes > 0) {
         source->info.capacityBytes = result.capacityBytes;
         source->info.freeBytes = result.freeBytes;
@@ -1002,6 +1117,7 @@ void MainWindow::addGridEntriesForSource(const QString &uri, const ScanResult &s
         entry.item->setData(Qt::UserRole + 11, false);
         entry.item->setData(Qt::UserRole + 14, sf.previouslyDownloaded);
         entry.item->setData(rpd::JobCodeRole, sf.jobCode);
+        entry.item->setData(rpd::AudioRole, sf.file.audio.has_value());
         const QString placeholder = sf.file.kind == FileKind::Video
                                         ? QStringLiteral(":/assets/thumbnail/video.svg")
                                         : QStringLiteral(":/assets/thumbnail/photo.svg");
@@ -1218,6 +1334,7 @@ void MainWindow::startThumbnailJobs(const QVector<ThumbJob> &jobs)
             to.useThumbnailCache = prefs->useThumbnailCache();
             to.writeFdoThumbnails = false;
             to.exifTool = et;
+            to.forceExifTool = prefs->value(QStringLiteral("force_exiftool")).toBool();
 
             for (const ThumbJob &job : jobs) {
                 if (shutdown->load())
@@ -1597,13 +1714,53 @@ void MainWindow::updateSelectionSummary()
     if (backupPanel_)
         backupPanel_->setMarkedStats(checkedPhotos, photoBytes, checkedVideos, videoBytes);
 
-    if (downloadButton_) {
-        downloadButton_->setEnabled(!downloading_ && checkedTotal > 0);
-        if (checkedTotal > 0) {
-            const QString counts = formatFileTypeCounts(checkedPhotos, checkedVideos);
-            downloadButton_->setText(tr("Download %1").arg(counts));
+    bool destinationsGood = true;
+    const QString photoDest = core_.prefs().photoDownloadFolder();
+    const QString videoDest = core_.prefs().videoDownloadFolder();
+    if (checkedPhotos > 0 || checkedVideos > 0) {
+        const bool sameDest = !photoDest.isEmpty() && photoDest == videoDest;
+        if (sameDest) {
+            destinationsGood = folderIsWritable(photoDest, photoBytes + videoBytes);
         } else {
-            downloadButton_->setText(tr("Download"));
+            if (checkedPhotos > 0)
+                destinationsGood = folderIsWritable(photoDest, photoBytes);
+            if (destinationsGood && checkedVideos > 0)
+                destinationsGood = folderIsWritable(videoDest, videoBytes);
+        }
+    }
+    bool backupGood = true;
+    if (checkedTotal > 0 && core_.prefs().backupFiles()) {
+        const QVector<BackupDestination> backupDests =
+            BackupManager::destinationsFromPreferences(core_.prefs());
+        for (const BackupDestination &dest : backupDests) {
+            const qint64 required =
+                (dest.photos ? photoBytes : 0) + (dest.videos ? videoBytes : 0);
+            if (required > 0 && !folderIsWritable(dest.path, required)) {
+                backupGood = false;
+                break;
+            }
+        }
+    }
+    if (downloadButton_) {
+        if (downloading_) {
+            downloadButton_->setEnabled(!cancelButton_ || cancelButton_->isEnabled());
+            downloadButton_->setText(downloadPaused_ ? tr("Resume Download") : tr("Pause"));
+            if (auto *downloadAct = findChild<QAction *>(QStringLiteral("downloadAct")))
+                downloadAct->setText(downloadPaused_ ? tr("Resume Download") : tr("Pause"));
+        } else {
+            if (auto *downloadAct = findChild<QAction *>(QStringLiteral("downloadAct")))
+                downloadAct->setText(tr("Download"));
+            const bool canDownload = checkedTotal > 0 && destinationsGood && backupGood
+                                     && !anyScanning();
+            downloadButton_->setEnabled(canDownload);
+            if (auto *downloadAct = findChild<QAction *>(QStringLiteral("downloadAct")))
+                downloadAct->setEnabled(canDownload);
+            if (checkedTotal > 0) {
+                const QString counts = formatFileTypeCounts(checkedPhotos, checkedVideos);
+                downloadButton_->setText(tr("Download %1").arg(counts));
+            } else {
+                downloadButton_->setText(tr("Download"));
+            }
         }
     }
 }
@@ -1649,15 +1806,43 @@ void MainWindow::setUiBusy(bool busy)
     if (videosCheck_)
         videosCheck_->setEnabled(!busy);
     cancelButton_->setEnabled(busy);
-    downloadButton_->setEnabled(!busy);
     if (auto *cancelAct = findChild<QAction *>(QStringLiteral("cancelDownloadAct")))
         cancelAct->setVisible(busy);
+    if (auto *prefsAct = findChild<QAction *>(QStringLiteral("preferencesAct")))
+        prefsAct->setEnabled(!busy);
+    updateSelectionSummary();
+}
+
+void MainWindow::onDownloadButtonClicked()
+{
+    if (downloading_) {
+        togglePauseDownload();
+        return;
+    }
+    startDownload();
+}
+
+void MainWindow::togglePauseDownload()
+{
+    if (!downloading_ || !downloadPauseFlag_)
+        return;
+    downloadPaused_ = !downloadPaused_;
+    downloadPauseFlag_->store(downloadPaused_);
+    if (downloadPaused_) {
+        progressLabel_->setText(tr("Download paused"));
+        setStatusMessage(tr("Download paused"));
+    } else {
+        progressLabel_->setText(tr("Downloading..."));
+        setStatusMessage(tr("Downloading..."));
+    }
     updateSelectionSummary();
 }
 
 void MainWindow::startDownload()
 {
     if (downloading_)
+        return;
+    if (!confirmWarnDownloadingAll())
         return;
     bool needJobCode = false;
     for (const GridEntry &entry : gridEntries_) {
@@ -1706,6 +1891,10 @@ void MainWindow::startDownload()
     const QVector<DownloadTask> tasks = selectedTasks();
     if (tasks.isEmpty())
         return;
+    if (!validateDownloadFolders(tasks))
+        return;
+    if (!confirmBackupWarnings(tasks))
+        return;
 
     downloadTotalBytes_ = 0;
     progressByFile_.clear();
@@ -1718,6 +1907,9 @@ void MainWindow::startDownload()
 
     downloadCancel_ = std::make_shared<std::atomic_bool>(false);
     std::shared_ptr<std::atomic_bool> cancelFlag = downloadCancel_;
+    downloadPaused_ = false;
+    downloadPauseFlag_ = std::make_shared<std::atomic_bool>(false);
+    std::shared_ptr<std::atomic_bool> pauseFlag = downloadPauseFlag_;
     downloadSourceUris_.clear();
     for (const DownloadTask &task : tasks)
         downloadSourceUris_.insert(task.uri);
@@ -1729,8 +1921,9 @@ void MainWindow::startDownload()
     setStatusMessage(tr("Downloading %1 file(s)...").arg(progressByFile_.size()));
 
     const AppCore::Options opts = options_;
-    QThread *thread = QThread::create([this, tasks, opts, cancelFlag, jobCode]() {
+    QThread *thread = QThread::create([this, tasks, opts, cancelFlag, pauseFlag, jobCode]() {
         AppCore workerCore(opts);
+        workerCore.setPauseFlag(pauseFlag.get());
         QVector<FileOutcome> outcomes;
         QString error;
         for (const DownloadTask &task : tasks) {
@@ -1777,20 +1970,33 @@ void MainWindow::onDownloadProgress(const QString &uri, const QString &fileName,
     if (downloadTotalBytes_ > current && current > 0 && downloadTimer_.isValid()) {
         const double elapsed = downloadTimer_.elapsed() / 1000.0;
         const double remaining = elapsed * (downloadTotalBytes_ - current) / current;
-        if (remaining >= 1.0) {
+        if (remaining >= 0.5) {
             const int secs = static_cast<int>(remaining + 0.5);
-            etaText = secs >= 60
-                          ? tr(" — about %1 min %2 sec remaining").arg(secs / 60).arg(secs % 60)
-                          : tr(" — about %1 sec remaining").arg(secs);
+            const bool detailed =
+                core_.prefs().value(QStringLiteral("detailed_time_remaining")).toBool();
+            etaText = tr(" — %1%2 remaining")
+                          .arg(detailed ? QString() : tr("about "),
+                               formatRemainingTime(secs, detailed));
         }
     }
     progressLabel_->setText(tr("Downloading %1%2").arg(fileName, etaText));
     setStatusMessage(tr("Downloading %1 (%2%)%3").arg(fileName).arg(percent).arg(etaText));
+    if (core_.prefs().value(QStringLiteral("auto_scroll")).toBool()) {
+        for (GridEntry &entry : gridEntries_) {
+            if (entry.sourceUri == uri && entry.file.file.name == fileName && entry.item) {
+                grid_->scrollToItem(entry.item, QAbstractItemView::PositionAtCenter);
+                break;
+            }
+        }
+    }
 }
 
 void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const QString &error,
                                     bool cancelled)
 {
+    downloadPaused_ = false;
+    if (downloadPauseFlag_)
+        downloadPauseFlag_->store(false);
     if (!error.isEmpty())
         appendLog(error);
 
@@ -1800,14 +2006,29 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
     int backupsOk = 0;
     int backupsFailed = 0;
     QSet<QString> failedUris;
+    struct SourceCounts {
+        int photos = 0;
+        int videos = 0;
+        int failedPhotos = 0;
+        int failedVideos = 0;
+        int warnings = 0;
+    };
+    QHash<QString, SourceCounts> countsBySource;
 
     for (const FileOutcome &outcome : outcomes) {
         const DownloadResult &r = outcome.download;
         const auto it = gridIndexByKey_.constFind(gridKey(outcome.sourceUri, r.sourcePath));
+        SourceCounts &sourceCounts = countsBySource[outcome.sourceUri];
         if (r.success) {
             downloaded++;
-            if (r.warning)
+            if (r.kind == FileKind::Video)
+                sourceCounts.videos++;
+            else
+                sourceCounts.photos++;
+            if (r.warning) {
                 warnings++;
+                sourceCounts.warnings++;
+            }
             if (it != gridIndexByKey_.constEnd() && it.value() >= 0
                 && it.value() < gridEntries_.size()) {
                 GridEntry &entry = gridEntries_[it.value()];
@@ -1822,6 +2043,10 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
                 appendLog(tr("%1: %2").arg(r.sourceName, w));
         } else {
             failed++;
+            if (r.kind == FileKind::Video)
+                sourceCounts.failedVideos++;
+            else
+                sourceCounts.failedPhotos++;
             failedUris.insert(outcome.sourceUri);
             appendLog(tr("Download failed: %1: %2").arg(r.sourceName, r.error));
             if (it != gridIndexByKey_.constEnd() && it.value() >= 0
@@ -1836,13 +2061,43 @@ void MainWindow::onDownloadFinished(const QVector<FileOutcome> &outcomes, const 
         for (const BackupResult &br : outcome.backups) {
             if (br.success) {
                 backupsOk++;
-                for (const QString &w : br.warnings)
+                for (const QString &w : br.warnings) {
                     appendLog(tr("Backup warning: %1").arg(w));
+                    sourceCounts.warnings++;
+                }
             } else {
                 backupsFailed++;
                 appendLog(tr("Backup failed: %1: %2").arg(br.sourceName, br.error));
             }
         }
+    }
+    for (auto it = countsBySource.constBegin(); it != countsBySource.constEnd(); ++it) {
+        const SourceCounts &c = it.value();
+        if (c.photos + c.videos + c.failedPhotos + c.failedVideos == 0)
+            continue;
+        QString message;
+        if (c.photos + c.videos > 0)
+            message = formatFileTypeCounts(c.photos, c.videos) + tr(" downloaded");
+        if (c.failedPhotos + c.failedVideos > 0) {
+            if (!message.isEmpty())
+                message += QLatin1Char('\n');
+            message += formatFileTypeCounts(c.failedPhotos, c.failedVideos)
+                       + tr(" failed to download");
+        }
+        if (c.warnings > 0) {
+            if (!message.isEmpty())
+                message += QLatin1Char('\n');
+            message += tr("%1 warnings").arg(c.warnings);
+        }
+        sendDesktopNotification(sourceDisplayName(it.key()), message);
+    }
+    if (!cancelled && downloadSourceUris_.size() > 1) {
+        const QString counts = formatFileTypeCounts(
+            [&]() { int p = 0; for (const auto &c : countsBySource) p += c.photos; return p; }(),
+            [&]() { int v = 0; for (const auto &c : countsBySource) v += c.videos; return v; }());
+        sendDesktopNotification(tr("All downloads complete"),
+                                counts.isEmpty() ? tr("Download complete")
+                                                 : counts + tr(" downloaded"));
     }
 
     setUiBusy(false);
@@ -1883,12 +2138,17 @@ void MainWindow::cancelDownload()
 {
     if (downloadCancel_)
         downloadCancel_->store(true);
+    if (downloadPauseFlag_)
+        downloadPauseFlag_->store(false);
+    downloadPaused_ = false;
     cancelButton_->setEnabled(false);
     progressLabel_->setText(tr("Cancelling..."));
+    updateSelectionSummary();
 }
 
 void MainWindow::onPreferencesChanged()
 {
+    checkShowSystemFolders();
     applyThemeFromPrefs();
     refreshPanelsFromPrefs();
     refreshDevices();
@@ -2169,18 +2429,8 @@ void MainWindow::showErrorLog()
 
 void MainWindow::showAbout()
 {
-    const QString exifToolVersion = ExifToolProcess::version();
-    const QString html = tr(
-        "<h2>Rapid Photo Downloader</h2>"
-        "<p>Version 0.9.38a1.dev1 (C++/Qt6 port)</p>"
-        "<p>Downloads, renames and backs up photos and videos from cameras, phones, "
-        "memory cards and other devices.</p>"
-        "<p>Author: Damon Lynch<br>License: GNU GPL v3 or later</p>"
-        "<p>Qt %1<br>ExifTool: %2</p>"
-        "<p><a href='https://damonlynch.net/rapid'>https://damonlynch.net/rapid</a></p>")
-                         .arg(QString::fromLatin1(qVersion()),
-                              exifToolVersion.isEmpty() ? tr("not found") : exifToolVersion);
-    QMessageBox::about(this, tr("About Rapid Photo Downloader"), html);
+    AboutDialog dialog(this);
+    dialog.exec();
 }
 
 void MainWindow::handleShowSystemFolders(bool on)
@@ -2327,7 +2577,15 @@ void MainWindow::onGridContextMenu(const QPoint &pos)
             if (!entry || entry->downloaded)
                 continue;
             entry->file.previouslyDownloaded = true;
-            entry->file.previousDownloadName = tr("Marked as downloaded");
+            entry->file.previousDownloadName = tr("Marked as previously downloaded");
+            if (DownloadedSQL *history = core_.history()) {
+                const qint64 mtime = entry->file.file.mtime.isValid()
+                                         ? entry->file.file.mtime.toMSecsSinceEpoch() / 1000
+                                         : 0;
+                history->addDownloadedFile(entry->file.file.name, entry->file.file.size,
+                                           static_cast<double>(mtime),
+                                           entry->file.previousDownloadName);
+            }
             item->setData(rpd::PreviouslyDownloadedRole, true);
             item->setData(Qt::CheckStateRole, Qt::Unchecked);
             item->setToolTip(item->toolTip() + QLatin1Char('\n') + tr("Marked as downloaded"));
@@ -2338,6 +2596,270 @@ void MainWindow::onGridContextMenu(const QPoint &pos)
         updateFoldersPreview();
         grid_->viewport()->update();
     }
+}
+
+bool MainWindow::confirmWarnDownloadingAll()
+{
+    if (!core_.prefs().value(QStringLiteral("warn_downloading_all")).toBool())
+        return true;
+    bool hasHiddenChecked = false;
+    for (const GridEntry &entry : gridEntries_) {
+        if (!entry.item || entry.downloaded)
+            continue;
+        if (entry.item->isHidden()
+            && entry.item->data(Qt::CheckStateRole).toInt() == Qt::Checked) {
+            hasHiddenChecked = true;
+            break;
+        }
+    }
+    if (!hasHiddenChecked)
+        return true;
+    const RememberResult res = showRememberDialog(
+        this, tr("Downloading all files"),
+        tr("<b>Downloading all files</b><br><br>A download always includes all files "
+           "that are marked for download, including those that are not currently "
+           "displayed because the Timeline is being used or because only new files "
+           "are being shown.<br><br>Do you want to proceed with the download?"),
+        tr("&Don't ask me about this again"), true);
+    if (res.remember) {
+        core_.prefs().setValue(QStringLiteral("warn_downloading_all"), false);
+        core_.prefs().sync();
+    }
+    return res.accepted;
+}
+
+bool MainWindow::validateDownloadFolders(const QVector<DownloadTask> &tasks)
+{
+    bool needPhotos = false;
+    bool needVideos = false;
+    for (const DownloadTask &task : tasks) {
+        for (const DeviceFile &file : task.files) {
+            if (file.kind == FileKind::Video)
+                needVideos = true;
+            else
+                needPhotos = true;
+        }
+    }
+    QStringList invalid;
+    if (needPhotos) {
+        const QString path = core_.prefs().photoDownloadFolder();
+        if (!folderIsWritable(path))
+            invalid.append(path.isEmpty() ? tr("(not specified)") : path);
+    }
+    if (needVideos) {
+        const QString path = core_.prefs().videoDownloadFolder();
+        if (!folderIsWritable(path))
+            invalid.append(path.isEmpty() ? tr("(not specified)") : path);
+    }
+    invalid.removeDuplicates();
+    if (invalid.isEmpty())
+        return true;
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Critical);
+    box.setWindowTitle(tr("Download Failure"));
+    box.setText(tr("The download cannot proceed."));
+    box.setInformativeText(
+        invalid.size() > 1
+            ? tr("These download folders are invalid:\n%1").arg(invalid.join(QLatin1Char('\n')))
+            : tr("This download folder is invalid:\n%1").arg(invalid.first()));
+    box.exec();
+    return false;
+}
+
+bool MainWindow::confirmBackupWarnings(const QVector<DownloadTask> &tasks)
+{
+    if (!core_.prefs().backupFiles())
+        return true;
+    bool hasPhotos = false;
+    bool hasVideos = false;
+    for (const DownloadTask &task : tasks) {
+        for (const DeviceFile &file : task.files) {
+            if (file.kind == FileKind::Video)
+                hasVideos = true;
+            else
+                hasPhotos = true;
+        }
+    }
+    const QVector<BackupDestination> destinations =
+        BackupManager::destinationsFromPreferences(core_.prefs());
+    bool photosOk = false;
+    bool videosOk = false;
+    for (const BackupDestination &dest : destinations) {
+        if (dest.photos)
+            photosOk = true;
+        if (dest.videos)
+            videosOk = true;
+    }
+    const bool missingPhotos = hasPhotos && !photosOk;
+    const bool missingVideos = hasVideos && !videosOk;
+    if (!missingPhotos && !missingVideos)
+        return true;
+    if (!core_.prefs().value(QStringLiteral("warn_backup_problem")).toBool())
+        return true;
+
+    const bool autoDetect = core_.prefs().backupDeviceAutodetection();
+    QString message;
+    if (autoDetect) {
+        if (missingPhotos && missingVideos) {
+            message = tr("Photos and videos will not be backed up because there is "
+                         "nowhere to back them up. Do you still want to start the "
+                         "download?");
+        } else if (missingPhotos) {
+            message = tr("No backup device exists for backing up photos. Do you still "
+                         "want to start the download?");
+        } else {
+            message = tr("No backup device exists for backing up videos. Do you still "
+                         "want to start the download?");
+        }
+    } else {
+        if (missingPhotos && missingVideos) {
+            message = tr("<b>The photo and video backup destinations do not exist or "
+                         "cannot be written to.</b><br><br>Do you still want to start "
+                         "the download?");
+        } else if (missingPhotos) {
+            message = tr("<b>The photo backup destination does not exist or cannot be "
+                         "written to.</b><br><br>Do you still want to start the "
+                         "download?");
+        } else {
+            message = tr("<b>The video backup destination does not exist or cannot be "
+                         "written to.</b><br><br>Do you still want to start the "
+                         "download?");
+        }
+    }
+    const RememberResult res = showRememberDialog(
+        this, tr("Backup problem"), message, tr("&Don't ask me about this again"), true);
+    if (res.remember) {
+        core_.prefs().setValue(QStringLiteral("warn_backup_problem"), false);
+        core_.prefs().sync();
+    }
+    return res.accepted;
+}
+
+void MainWindow::handleCompletedDownloadsOnNewDevice()
+{
+    bool anyCompleted = false;
+    for (const GridEntry &entry : gridEntries_) {
+        if (entry.downloaded) {
+            anyCompleted = true;
+            break;
+        }
+    }
+    if (!anyCompleted)
+        return;
+    const int pref = core_.prefs().value(QStringLiteral("completed_downloads")).toInt();
+    if (pref == 1)
+        return; // keep
+    if (pref == 2) {
+        clearCompletedDownloads();
+        return;
+    }
+    const RememberResult res = showRememberDialog(
+        this, tr("Completed Downloads Present"),
+        tr("<b>Completed Downloads Present</b><br><br>Photos and/or videos whose "
+           "downloads have completed are displayed.<br><br>Do you want to clear the "
+           "completed downloads?"),
+        tr("&Don't ask me about this again"), true);
+    if (res.accepted)
+        clearCompletedDownloads();
+    if (res.remember) {
+        core_.prefs().setValue(QStringLiteral("completed_downloads"), res.accepted ? 2 : 1);
+        core_.prefs().sync();
+    }
+}
+
+void MainWindow::checkShowSystemFolders()
+{
+    if (core_.prefs().showSystemFolders())
+        return;
+    auto isSystemFolder = [](const QString &path) {
+        if (path.trimmed().isEmpty())
+            return false;
+        const QString canonical = QFileInfo(path).canonicalFilePath().isEmpty()
+                                      ? QDir::cleanPath(QFileInfo(path).absoluteFilePath())
+                                      : QFileInfo(path).canonicalFilePath();
+        const QString root = QLatin1Char('/') + canonical.section(QLatin1Char('/'), 1, 1);
+        return root != QLatin1String("/home") && root != QLatin1String("/media")
+               && root != QLatin1String("/mnt") && root != QLatin1String("/run");
+    };
+    if (isSystemFolder(core_.prefs().photoDownloadFolder())
+        || isSystemFolder(core_.prefs().videoDownloadFolder())
+        || isSystemFolder(core_.prefs().value(QStringLiteral("this_computer_path")).toString())) {
+        core_.prefs().setValue(QStringLiteral("show_system_folders"), true);
+        core_.prefs().sync();
+    }
+}
+
+void MainWindow::checkMissingLibraries()
+{
+    if (!core_.prefs().value(QStringLiteral("warn_broken_or_missing_libraries")).toBool())
+        return;
+    QStringList problems;
+    if (ExifToolProcess::version().isEmpty()) {
+        problems.append(tr("ExifTool is missing or broken. Metadata and video thumbnails "
+                           "will not be read correctly from some file formats."));
+    }
+#ifndef RPD_HAS_MEDIAINFO
+    problems.append(tr("libmediainfo is missing or broken. Video metadata and thumbnails "
+                       "will not be read correctly from some file formats."));
+#endif
+    if (problems.isEmpty())
+        return;
+    const RememberResult res = showRememberDialog(
+        this, tr("Missing or Broken Libraries"),
+        tr("<b>Missing or broken program libraries</b><br><br>%1")
+            .arg(problems.join(QStringLiteral("<br><br>"))),
+        tr("&Don't warn me again about missing or broken program libraries"), false);
+    if (res.remember) {
+        core_.prefs().setValue(QStringLiteral("warn_broken_or_missing_libraries"), false);
+        core_.prefs().sync();
+    }
+}
+
+void MainWindow::handleDeviceIgnore(const QString &uri, bool permanently)
+{
+    SourceEntry *source = findSource(uri);
+    if (!source)
+        return;
+    if (permanently) {
+        const QString key = source->info.kind == DeviceKind::Volume
+                                ? QStringLiteral("volume_blacklist")
+                                : QStringLiteral("camera_blacklist");
+        QStringList list = core_.prefs().value(key).toStringList();
+        list.removeAll(QString());
+        if (!list.contains(source->info.displayName))
+            list.append(source->info.displayName);
+        core_.prefs().setValue(key, list);
+        core_.prefs().sync();
+    } else {
+        temporarilyIgnoredUris_.insert(uri);
+    }
+    if (source->cancel)
+        source->cancel->store(true);
+    removeSource(uri);
+    QVector<DeviceInfo> remaining;
+    for (const SourceEntry &entry : sources_) {
+        if (entry.info.uri != thisComputerUri_)
+            remaining.append(entry.info);
+    }
+    sourcePanel_->setDevices(remaining);
+    updateSourceButtonLabel();
+    updateSelectionSummary();
+    updateStatusAndProgress();
+}
+
+void MainWindow::handleDeviceRescan(const QString &uri)
+{
+    SourceEntry *source = findSource(uri);
+    if (!source)
+        return;
+    if (!source->checked) {
+        source->checked = true;
+        sourcePanel_->setDeviceChecked(uri, true);
+    }
+    if (source->cancel)
+        source->cancel->store(true);
+    source->scanning = false;
+    startScanForSource(uri);
 }
 
 void MainWindow::scheduleSurveyPrompt()
@@ -2484,6 +3006,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
             thread->wait(4000);
     }
 
+    {
+        ThumbnailCacheSql cache(false);
+        cache.cleanupCache(core_.prefs().keepThumbnailsDays());
+    }
     QSettings settings(QStringLiteral("Rapid Photo Downloader"),
                        QStringLiteral("Rapid Photo Downloader"));
     settings.setValue(QStringLiteral("CppGui/mainWindowGeometryV2"), saveGeometry());

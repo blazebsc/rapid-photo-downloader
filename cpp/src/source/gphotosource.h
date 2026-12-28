@@ -19,6 +19,7 @@ public:
     static Result<std::unique_ptr<GPhotoSource>> openCamera(const QString &model, const QString &portPath);
 
     static QString makeUri(const QString &model, const QString &portPath);
+    static void enableLogging();
 
     DeviceInfo info() const override { return info_; }
 

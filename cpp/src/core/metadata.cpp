@@ -416,7 +416,8 @@ QString miGet(MediaInfoLib::MediaInfo &mi, MediaInfoLib::stream_t kind, size_t n
 }
 #endif
 
-void fillVideo(ExifToolProcess *et, const QString &path, ExtractedMetadata &out)
+void fillVideo(ExifToolProcess *et, const QString &path, ExtractedMetadata &out,
+               bool forceExifTool)
 {
     QString miDate;
     QString miWidth;
@@ -427,7 +428,7 @@ void fillVideo(ExifToolProcess *et, const QString &path, ExtractedMetadata &out)
     bool mediaInfoOpened = false;
 
 #ifdef RPD_HAS_MEDIAINFO
-    {
+    if (!forceExifTool) {
         MediaInfoLib::MediaInfo mi;
         if (mi.Open(miFromQString(path)) != 0) {
             mediaInfoOpened = true;
@@ -585,7 +586,8 @@ bool photoPrefersExifTool(const QString &extensionLower)
 }
 
 ExtractedMetadata extractMetadata(const QString &filePath, FileKind kind,
-                                  ExifToolProcess *exifTool)
+                                  ExifToolProcess *exifTool, bool forceExifTool,
+                                  bool forceExifToolVideo)
 {
     ExtractedMetadata out;
 
@@ -604,13 +606,14 @@ ExtractedMetadata extractMetadata(const QString &filePath, FileKind kind,
     }
 
     if (kind == FileKind::Video) {
-        fillVideo(et, filePath, out);
+        fillVideo(et, filePath, out, forceExifToolVideo);
         return out;
     }
 
     const QString ext = extractExtension(filePath);
     bool exiv2Ok = false;
-    const bool tryExifToolFirst = photoPrefersExifTool(ext) && et != nullptr;
+    const bool tryExifToolFirst =
+        et != nullptr && (forceExifTool || photoPrefersExifTool(ext));
 
     if (tryExifToolFirst)
         fillPhotoFromExifTool(*et, filePath, out);
@@ -638,7 +641,8 @@ ExtractedMetadata extractMetadata(const QString &filePath, FileKind kind,
 }
 
 FileMetadata readFileMetadata(const QString &filePath, FileKind kind,
-                              ExifToolProcess *exifTool)
+                              ExifToolProcess *exifTool, bool forceExifTool,
+                              bool forceExifToolVideo)
 {
-    return extractMetadata(filePath, kind, exifTool).fields;
+    return extractMetadata(filePath, kind, exifTool, forceExifTool, forceExifToolVideo).fields;
 }

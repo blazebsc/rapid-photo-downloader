@@ -1,7 +1,10 @@
 #include "core/devicefactory.h"
 
 #include <QDir>
+#include <QFile>
 #include <QSet>
+#include <QTextStream>
+#include <QRegularExpression>
 #include <QStorageInfo>
 #include <QUrl>
 
@@ -39,10 +42,38 @@ void appendUnique(QVector<DeviceInfo> &out, QSet<QString> &seen, const QVector<D
 }
 } // namespace
 
-QVector<DeviceInfo> discoverDevices()
+QVector<DeviceInfo> discoverDevices(bool onlyExternalMounts)
 {
     QVector<DeviceInfo> devices;
     QSet<QString> seen;
+
+#ifndef Q_OS_WIN
+#ifndef Q_OS_MACOS
+    QStringList validMountRoots = {QStringLiteral("/media/"), QStringLiteral("/run/media/")};
+    if (!onlyExternalMounts) {
+        validMountRoots.append(QDir::homePath() + QLatin1Char('/'));
+        QFile fstab(QStringLiteral("/etc/fstab"));
+        if (fstab.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            QTextStream in(&fstab);
+            while (!in.atEnd()) {
+                const QString line = in.readLine().trimmed();
+                if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+                    continue;
+                const QStringList parts = line.split(QRegularExpression(QStringLiteral("\\s+")),
+                                                     Qt::SkipEmptyParts);
+                if (parts.size() >= 2) {
+                    const QString point = parts.at(1);
+                    if (!point.isEmpty() && point != QLatin1String("/")
+                        && point != QLatin1String("/home") && point != QLatin1String("none")
+                        && !point.startsWith(QLatin1String("#"))) {
+                        validMountRoots.append(point);
+                    }
+                }
+            }
+        }
+    }
+#endif
+#endif
 
     for (const QStorageInfo &vol : QStorageInfo::mountedVolumes()) {
         if (!vol.isValid() || !vol.isReady() || vol.bytesTotal() <= 0)
@@ -57,8 +88,20 @@ QVector<DeviceInfo> discoverDevices()
 #ifdef Q_OS_MACOS
         const bool mediaMount = root.startsWith(QLatin1String("/Volumes/"));
 #else
-        const bool mediaMount = root.startsWith(QLatin1String("/media/"))
-                                || root.startsWith(QLatin1String("/run/media/"));
+        bool mediaMount = root.startsWith(QLatin1String("/media/"))
+                          || root.startsWith(QLatin1String("/run/media/"));
+        if (!onlyExternalMounts) {
+            mediaMount = false;
+            for (const QString &validRoot : validMountRoots) {
+                const QString withSlash = validRoot.endsWith(QLatin1Char('/'))
+                                              ? validRoot
+                                              : validRoot + QLatin1Char('/');
+                if (root.startsWith(withSlash) || root == validRoot) {
+                    mediaMount = true;
+                    break;
+                }
+            }
+        }
 #endif
         if (!mediaMount)
             continue;

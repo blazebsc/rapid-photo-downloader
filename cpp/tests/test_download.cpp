@@ -1,8 +1,11 @@
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <thread>
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
@@ -532,6 +535,74 @@ bool testMoveSourcesAndPerFileJobCodes()
     return true;
 }
 
+
+bool testScanExtrasAndPause()
+{
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid());
+    const QString card = tmp.path() + QStringLiteral("/card");
+    const QByteArray jpg = QByteArray(200000, 'J');
+    CHECK(writeFile(card + QStringLiteral("/DCIM/IMG_0001.JPG"), jpg, 1700000100));
+    CHECK(writeFile(card + QStringLiteral("/DCIM/notes.txt"), "notes", 1700000100));
+    CHECK(writeFile(card + QStringLiteral("/DCIM/EMPTY.JPG"), QByteArray(), 1700000100));
+    CHECK(writeFile(card + QStringLiteral("/DCIM/SCAN.TIF"), "tif", 1700000100));
+    CHECK(writeFile(card + QStringLiteral("/DCIM/skip/IMG_0002.JPG"), "skip", 1700000100));
+
+    auto opened = openDevice(card);
+    CHECK(opened.ok());
+    DeviceSource &source = **opened.value;
+    std::atomic_bool cancel{false};
+
+    ScanOptions options;
+    options.includeUnhandledFiles = true;
+    options.ignoredPaths = {QStringLiteral("skip")};
+    ScanExtras extras;
+    auto scanned = source.scan(options, cancel, &extras);
+    CHECK(scanned.ok() && scanned.value->size() == 2);
+    CHECK(extras.unhandledFiles.contains(QStringLiteral("DCIM/notes.txt")));
+    CHECK(extras.zeroLengthFiles.contains(QStringLiteral("DCIM/EMPTY.JPG")));
+    for (const DeviceFile &f : *scanned.value)
+        CHECK(!f.sourcePath().contains(QStringLiteral("skip")));
+
+    // --ignore-other-photo-file-types drops TIFF/MPO.
+    options.ignoreOtherPhotoTypes = true;
+    auto noOther = source.scan(options, cancel);
+    CHECK(noOther.ok() && noOther.value->size() == 1);
+
+    // Regex ignored paths.
+    ScanOptions regexOptions;
+    regexOptions.useRegexIgnoredPaths = true;
+    regexOptions.ignoredPaths = {QStringLiteral("^skip$")};
+    // Need includeUnhandledFiles to force the filesystem lister to emit unknown files;
+    // folder filtering occurs for both modes.
+    regexOptions.includeUnhandledFiles = true;
+    auto regexScanned = source.scan(regexOptions, cancel);
+    CHECK(regexScanned.ok());
+    for (const DeviceFile &f : *regexScanned.value)
+        CHECK(!f.sourcePath().contains(QStringLiteral("skip")));
+
+    // Pausing a transfer delays completion until resumed.
+    RemoteFile mainFile;
+    mainFile.id = card + QStringLiteral("/DCIM/IMG_0001.JPG");
+    mainFile.name = QStringLiteral("IMG_0001.JPG");
+    mainFile.subfolder = QStringLiteral("DCIM");
+    mainFile.size = jpg.size();
+    std::atomic_bool paused{true};
+    QElapsedTimer timer;
+    timer.start();
+    std::thread releaser([&paused]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(160));
+        paused.store(false);
+    });
+    auto downloaded = source.download(mainFile, tmp.path() + QStringLiteral("/out.jpg"),
+                                      cancel, false, 64 * 1024, {}, &paused);
+    releaser.join();
+    CHECK(downloaded.ok());
+    CHECK(timer.elapsed() >= 120);
+    CHECK(readFile(tmp.path() + QStringLiteral("/out.jpg")) == jpg);
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -545,6 +616,7 @@ int main(int argc, char *argv[])
         {"name_generator", testNameGenerator},
         {"downloader_end_to_end", testDownloaderEndToEnd},
         {"move_sources_and_job_codes", testMoveSourcesAndPerFileJobCodes},
+        {"scan_extras_and_pause", testScanExtrasAndPause},
     };
 
     for (const auto &t : tests) {

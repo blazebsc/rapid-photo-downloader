@@ -61,6 +61,8 @@ signals:
     void thisComputerToggled(bool checked, const QString &path);
     void devicesAutoDetectionToggled(bool on);
     void showSystemFoldersToggled(bool on);
+    void deviceIgnoreRequested(const QString &uri, bool permanently);
+    void deviceRescanRequested(const QString &uri);
 
 private:
     void updateThisComputerDisplay();

@@ -7,7 +7,7 @@
 #include "core/devicesource.h"
 
 // Discovers mounted volumes (all OSes via QStorageInfo) plus native camera backends for the platform.
-QVector<DeviceInfo> discoverDevices();
+QVector<DeviceInfo> discoverDevices(bool onlyExternalMounts = true);
 
 // Opens a device from a URI ("file://...", "gphoto2://...", "wpd://...", "icdevice://...")
 // or an existing local folder path (for card-reader / folder scans).

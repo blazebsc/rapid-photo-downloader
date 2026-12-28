@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QUuid>
 
 #include "core/history.h"
@@ -120,7 +121,7 @@ DownloadResult Downloader::downloadFile(DeviceSource &source, const DeviceFile &
     // 1. Download the media file into the temporary directory.
     const QString tempMainPath = tempPathFor(tempDir, file.name);
     auto downloaded = source.download(file, tempMainPath, cancelled, settings_.verifyMd5,
-                                      settings_.chunkSize, onProgress);
+                                      settings_.chunkSize, onProgress, pauseFlag_);
     if (!downloaded.ok()) {
         result.error = downloaded.isCancelled
                            ? QStringLiteral("Cancelled")
@@ -298,6 +299,32 @@ DownloadResult Downloader::downloadFile(DeviceSource &source, const DeviceFile &
     result.finalPath = finalPath;
     result.success = true;
 
+    // Verify/preserve modification time on the moved file; warn if the filesystem refuses.
+    if (file.mtime.isValid()) {
+        QFile finalFile(finalPath);
+        if (finalFile.open(QIODevice::ReadOnly)) {
+            const qint64 expected = file.mtime.toMSecsSinceEpoch();
+            const qint64 actual =
+                finalFile.fileTime(QFileDevice::FileModificationTime).toMSecsSinceEpoch();
+            if (qAbs(actual - expected) > 2000) {
+                if (!finalFile.setFileTime(file.mtime,
+                                           QFileDevice::FileModificationTime)
+                    || qAbs(finalFile.fileTime(QFileDevice::FileModificationTime)
+                                .toMSecsSinceEpoch()
+                            - expected)
+                           > 2000) {
+                    if (settings_.warnFsMetadataError) {
+                        result.warning = true;
+                        result.warnings.append(
+                            QStringLiteral("An error occurred setting a file's filesystem "
+                                           "metadata on the filesystem: %1")
+                                .arg(finalPath));
+                    }
+                }
+            }
+        }
+    }
+
     // 5. Move sidecars using the same base name and extension case preference.
     QString finalBase;
     QString finalExt;
@@ -400,6 +427,11 @@ QVector<DownloadResult> Downloader::downloadFiles(DeviceSource &source,
     QVector<DownloadResult> results;
     results.reserve(sorted.size());
     for (const DeviceFile &file : sorted) {
+        while (pauseFlag_ && pauseFlag_->load(std::memory_order_relaxed)) {
+            if (cancelled.load(std::memory_order_relaxed))
+                break;
+            QThread::msleep(50);
+        }
         if (cancelled.load(std::memory_order_relaxed))
             break;
         DeviceSource::ProgressFn fileProgress;

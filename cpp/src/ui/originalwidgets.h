@@ -21,6 +21,7 @@ inline constexpr int FailedRole = Qt::UserRole + 11;
 inline constexpr int ExtensionRole = Qt::UserRole + 12;
 inline constexpr int ExtTypeRole = Qt::UserRole + 13;
 inline constexpr int PreviouslyDownloadedRole = Qt::UserRole + 14;
+inline constexpr int AudioRole = Qt::UserRole + 16;
 
 // Palette helpers mirroring raphodo/ui/viewutils.py.
 bool isDark(const QWidget *widget = nullptr);

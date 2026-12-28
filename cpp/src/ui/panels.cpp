@@ -23,6 +23,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
@@ -45,6 +46,7 @@
 #include "core/backup.h"
 #include "core/downloader.h"
 #include "core/namegenerator.h"
+#include "core/namepresets.h"
 #include "core/preferences.h"
 #include "ui/nameeditor.h"
 #include "ui/originalwidgets.h"
@@ -449,6 +451,7 @@ public:
 signals:
     void checkToggled(bool checked);
     void clicked();
+    void contextMenuRequested(const QPoint &globalPos);
 
 protected:
     void paintEvent(QPaintEvent *) override
@@ -497,6 +500,10 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent *event) override
     {
+        if (event->button() == Qt::RightButton) {
+            emit contextMenuRequested(event->globalPosition().toPoint());
+            return;
+        }
         if (event->button() != Qt::LeftButton)
             return;
         if (showCheckbox_) {
@@ -662,6 +669,45 @@ public:
             return;
         showSystemFolders_ = on;
         populateRoot();
+    }
+
+    void selectPath(const QString &path)
+    {
+        const QString clean = QDir::cleanPath(path);
+        if (clean.isEmpty() || clean == QLatin1String("/"))
+            return;
+        const QStringList parts = clean.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        if (parts.isEmpty())
+            return;
+        QTreeWidgetItem *parent = nullptr;
+        for (const QString &part : parts) {
+            QTreeWidgetItem *match = nullptr;
+            if (!parent) {
+                for (int i = 0; i < topLevelItemCount(); ++i) {
+                    if (topLevelItem(i)->text(0) == part) {
+                        match = topLevelItem(i);
+                        break;
+                    }
+                }
+            } else {
+                parent->setExpanded(true);
+                populateChildren(parent);
+                for (int i = 0; i < parent->childCount(); ++i) {
+                    if (parent->child(i)->text(0) == part) {
+                        match = parent->child(i);
+                        break;
+                    }
+                }
+            }
+            if (!match)
+                return;
+            parent = match;
+        }
+        if (parent) {
+            setCurrentItem(parent);
+            parent->setSelected(true);
+            scrollToItem(parent, QAbstractItemView::PositionAtTop);
+        }
     }
 
     void refreshIcons()
@@ -851,8 +897,10 @@ class DestinationFolderWidget : public QWidget
 {
     Q_OBJECT
 public:
-    explicit DestinationFolderWidget(QWidget *parent = nullptr)
+    DestinationFolderWidget(Preferences &prefs, bool video, QWidget *parent = nullptr)
         : QWidget(parent)
+        , prefs_(prefs)
+        , video_(video)
     {
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         auto *layout = new QVBoxLayout(this);
@@ -924,14 +972,39 @@ public:
                     }
                 });
         connect(gear_, &QToolButton::clicked, this, [this]() {
-            QMenu menu;
-            QAction *choose = menu.addAction(tr("Select Folder..."));
+            QMenu menu(this);
+            const FileKind kind = video_ ? FileKind::Video : FileKind::Photo;
+            QVector<PrefPreset> presets = builtinPresetsFor(kind, false);
+            const PresetPrefType type =
+                video_ ? PresetPrefType::presetVideoSubfolder
+                       : PresetPrefType::presetPhotoSubfolder;
+            const QStringList names = prefs_.getCustomPresetNames(type);
+            const QVector<QStringList> lists = prefs_.getCustomPresetPrefLists(type);
+            for (int i = 0; i < qMin(names.size(), lists.size()); ++i)
+                presets.append({names.at(i), lists.at(i)});
+            const QStringList current =
+                video_ ? prefs_.videoSubfolder() : prefs_.photoSubfolder();
+            QAction *matched = nullptr;
+            for (const PrefPreset &preset : presets) {
+                QAction *act = menu.addAction(preset.name);
+                act->setCheckable(true);
+                act->setChecked(preset.prefs == current);
+                act->setData(preset.prefs);
+                if (!matched && preset.prefs == current)
+                    matched = act;
+            }
+            menu.addSeparator();
             QAction *edit = menu.addAction(tr("Edit Subfolder Preset..."));
+            QAction *choose = menu.addAction(tr("Select Folder..."));
             QAction *chosen = menu.exec(gear_->mapToGlobal(QPoint(0, gear_->height())));
+            if (!chosen)
+                return;
             if (chosen == choose)
                 emit chooseFolderRequested();
             else if (chosen == edit)
                 emit editPresetRequested();
+            else if (chosen->data().isValid())
+                emit subfolderPresetChosen(chosen->data().toStringList());
         });
         connect(tree_, &QTreeWidget::itemExpanded, this,
                 [this](QTreeWidgetItem *item) { populateChildren(item); });
@@ -972,8 +1045,11 @@ signals:
     void editPresetRequested();
     void resetRequested();
     void showSystemFoldersToggled(bool on);
+    void subfolderPresetChosen(const QStringList &prefs);
 
 private:
+    Preferences &prefs_;
+    bool video_ = false;
     bool showSystemFolders_ = false;
     static constexpr int kDummyRole = Qt::UserRole + 31;
     static constexpr int kPreviewRole = Qt::UserRole + 32;
@@ -1398,6 +1474,21 @@ void SourcePanel::setDevices(const QVector<DeviceInfo> &devices)
                     });
             connect(card, &DeviceDisplayWidget::clicked, this,
                     [this, uri = info.uri]() { emit deviceSelected(uri); });
+            connect(card, &DeviceDisplayWidget::contextMenuRequested, this,
+                    [this, uri = info.uri](const QPoint &globalPos) {
+                        QMenu menu(this);
+                        QAction *ignoreTemp = menu.addAction(tr("Temporarily ignore this device"));
+                        QAction *ignorePerm = menu.addAction(tr("Permanently ignore this device"));
+                        menu.addSeparator();
+                        QAction *rescan = menu.addAction(tr("Rescan"));
+                        QAction *chosen = menu.exec(globalPos);
+                        if (chosen == ignoreTemp)
+                            emit deviceIgnoreRequested(uri, false);
+                        else if (chosen == ignorePerm)
+                            emit deviceIgnoreRequested(uri, true);
+                        else if (chosen == rescan)
+                            emit deviceRescanRequested(uri);
+                    });
             deviceListLayout_->addWidget(card);
             deviceCards_.insert(info.uri, card);
         }
@@ -1453,6 +1544,8 @@ void SourcePanel::setThisComputerPath(const QString &path)
 {
     thisComputerPath_ = path;
     updateThisComputerDisplay();
+    if (fileTree_ && !path.isEmpty())
+        fileTree_->selectPath(path);
 }
 
 void SourcePanel::applyTheme()
@@ -1561,13 +1654,13 @@ DestinationPanel::DestinationPanel(Preferences &prefs, QWidget *parent)
     layout->addWidget(storagePanel_);
 
     auto *photoPanel = new PanelView(tr("Photos"), this);
-    photoWidget_ = new DestinationFolderWidget(photoPanel);
+    photoWidget_ = new DestinationFolderWidget(prefs_, false, photoPanel);
     photoWidget_->setMinimumHeight(150);
     photoPanel->setContent(photoWidget_);
     layout->addWidget(photoPanel, 129);
 
     auto *videoPanel = new PanelView(tr("Videos"), this);
-    videoWidget_ = new DestinationFolderWidget(videoPanel);
+    videoWidget_ = new DestinationFolderWidget(prefs_, true, videoPanel);
     videoWidget_->setMinimumHeight(150);
     videoPanel->setContent(videoWidget_);
     layout->addWidget(videoPanel, 127);
@@ -1588,6 +1681,18 @@ DestinationPanel::DestinationPanel(Preferences &prefs, QWidget *parent)
             &DestinationPanel::showSystemFoldersToggled);
     connect(videoWidget_, &DestinationFolderWidget::showSystemFoldersToggled, this,
             &DestinationPanel::showSystemFoldersToggled);
+    connect(photoWidget_, &DestinationFolderWidget::subfolderPresetChosen, this,
+            [this](const QStringList &prefs) {
+                prefs_.setValue(QStringLiteral("photo_subfolder"), prefs);
+                prefs_.sync();
+                emit preferencesChanged();
+            });
+    connect(videoWidget_, &DestinationFolderWidget::subfolderPresetChosen, this,
+            [this](const QStringList &prefs) {
+                prefs_.setValue(QStringLiteral("video_subfolder"), prefs);
+                prefs_.sync();
+                emit preferencesChanged();
+            });
 
     refreshFromPrefs();
 }
@@ -1682,6 +1787,13 @@ void DestinationPanel::browsePhoto()
         this, tr("Select Photo Destination Folder"), prefs_.photoDownloadFolder());
     if (dir.isEmpty())
         return;
+    const QFileInfo info(dir);
+    if (!info.isDir() || !info.isWritable()) {
+        QMessageBox::warning(this, tr("Invalid Destination Folder"),
+                             tr("The folder %1 does not exist or cannot be written to.")
+                                 .arg(dir));
+        return;
+    }
     setFolder(prefs_, false, dir);
     commitFolders();
 }
@@ -1692,6 +1804,13 @@ void DestinationPanel::browseVideo()
         this, tr("Select Video Destination Folder"), prefs_.videoDownloadFolder());
     if (dir.isEmpty())
         return;
+    const QFileInfo info(dir);
+    if (!info.isDir() || !info.isWritable()) {
+        QMessageBox::warning(this, tr("Invalid Destination Folder"),
+                             tr("The folder %1 does not exist or cannot be written to.")
+                                 .arg(dir));
+        return;
+    }
     setFolder(prefs_, true, dir);
     commitFolders();
 }
@@ -2013,17 +2132,28 @@ BackupPanel::BackupPanel(Preferences &prefs, QWidget *parent)
 
     photoLocationLabel_ = new QLabel(tr("Photo backup location:"), content);
     photoLocationLabel_->setWordWrap(true);
+    auto populateLocationCombo = [this](QComboBox *combo, const QStringList &saved) {
+        combo->setEditable(true);
+        combo->setInsertPolicy(QComboBox::NoInsert);
+        QStringList items;
+        for (const QString &path : saved) {
+            if (!path.trimmed().isEmpty() && !items.contains(path))
+                items.append(path);
+        }
+        for (const QString &path : {QDir::homePath(), QDir::homePath() + QStringLiteral("/Pictures"),
+                                    QDir::homePath() + QStringLiteral("/Videos")}) {
+            if (!items.contains(path))
+                items.append(path);
+        }
+        combo->addItems(items);
+    };
     photoLocation_ = new QComboBox(content);
-    photoLocation_->setEditable(true);
-    photoLocation_->addItems({QDir::homePath(), QDir::homePath() + QStringLiteral("/Pictures"),
-                              QDir::homePath() + QStringLiteral("/Videos")});
+    populateLocationCombo(photoLocation_, prefs_.photoBackupDestinations());
 
     videoLocationLabel_ = new QLabel(tr("Video backup location:"), content);
     videoLocationLabel_->setWordWrap(true);
     videoLocation_ = new QComboBox(content);
-    videoLocation_->setEditable(true);
-    videoLocation_->addItems({QDir::homePath(), QDir::homePath() + QStringLiteral("/Pictures"),
-                              QDir::homePath() + QStringLiteral("/Videos")});
+    populateLocationCombo(videoLocation_, prefs_.videoBackupDestinations());
 
     backupLayout->addWidget(backupExplanation, 0, 0, 1, 4);
     backupLayout->addWidget(backupFiles_, 1, 0, 1, 4);
@@ -2207,8 +2337,23 @@ void BackupPanel::commit()
                     autoDetect_->isChecked());
     prefs_.setValue(QStringLiteral("photo_backup_identifier"), photoIdentifier_->text());
     prefs_.setValue(QStringLiteral("video_backup_identifier"), videoIdentifier_->text());
-    prefs_.setValue(QStringLiteral("backup_photo_location"), photoLocation_->currentText());
-    prefs_.setValue(QStringLiteral("backup_video_location"), videoLocation_->currentText());
+    const QString photoLoc = photoLocation_->currentText().trimmed();
+    const QString videoLoc = videoLocation_->currentText().trimmed();
+    prefs_.setValue(QStringLiteral("backup_photo_location"), photoLoc);
+    prefs_.setValue(QStringLiteral("backup_video_location"), videoLoc);
+    auto rememberLocation = [this](const QString &key, const QString &path) {
+        if (path.isEmpty())
+            return;
+        QStringList list = prefs_.value(key).toStringList();
+        list.removeAll(QString());
+        list.removeAll(path);
+        list.prepend(path);
+        while (list.size() > 8)
+            list.removeLast();
+        prefs_.setValue(key, list);
+    };
+    rememberLocation(QStringLiteral("photo_backup_destinations"), photoLoc);
+    rememberLocation(QStringLiteral("video_backup_destinations"), videoLoc);
     prefs_.sync();
     updateStatusRow();
     emit preferencesChanged();
@@ -2295,13 +2440,19 @@ JobCodePanel::JobCodePanel(Preferences &prefs, QWidget *parent)
             applyButton_->setEnabled(fileSelected_ && list_->currentItem() != nullptr);
     });
     connect(list_, &QListWidget::itemDoubleClicked, this, &JobCodePanel::applyJobCode);
-    connect(sortCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
-        if (!updating_)
-            rebuildList();
+    connect(sortCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+        if (updating_)
+            return;
+        prefs_.setValue(QStringLiteral("job_code_sort_key"), index);
+        prefs_.sync();
+        rebuildList();
     });
-    connect(orderCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
-        if (!updating_)
-            rebuildList();
+    connect(orderCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+        if (updating_)
+            return;
+        prefs_.setValue(QStringLiteral("job_code_sort_order"), index);
+        prefs_.sync();
+        rebuildList();
     });
     connect(newButton, &QPushButton::clicked, this, &JobCodePanel::newJobCode);
     connect(applyButton_, &QPushButton::clicked, this, &JobCodePanel::applyJobCode);
@@ -2348,6 +2499,14 @@ void JobCodePanel::setFileSelectionAvailable(bool selected)
 
 void JobCodePanel::refreshFromPrefs()
 {
+    updating_ = true;
+    if (sortCombo_)
+        sortCombo_->setCurrentIndex(
+            prefs_.value(QStringLiteral("job_code_sort_key")).toInt() == 1 ? 1 : 0);
+    if (orderCombo_)
+        orderCombo_->setCurrentIndex(
+            prefs_.value(QStringLiteral("job_code_sort_order")).toInt() == 1 ? 1 : 0);
+    updating_ = false;
     rebuildList();
 }
 
@@ -2413,6 +2572,11 @@ void JobCodePanel::removeJobCode()
 
 void JobCodePanel::removeAllJobCodes()
 {
+    if (QMessageBox::question(this, tr("Remove all Job Codes"),
+                              tr("Do you really want to remove all the Job Codes?"))
+        != QMessageBox::Yes) {
+        return;
+    }
     prefs_.setValue(QStringLiteral("job_codes"), QStringList());
     prefs_.sync();
     rebuildList();

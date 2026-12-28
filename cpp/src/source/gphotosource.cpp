@@ -14,9 +14,26 @@
 #include <gphoto2/gphoto2-filesys.h>
 #include <gphoto2/gphoto2-list.h>
 #include <gphoto2/gphoto2-port-info-list.h>
+#include <gphoto2/gphoto2-port-log.h>
 #include <gphoto2/gphoto2-port-result.h>
 
 namespace {
+int gphotoLogId = -1;
+
+void onGPhotoLog(GPLogLevel level, const char *domain, const char *str, void *)
+{
+    if (!str)
+        return;
+    const char *levelName = "debug";
+    switch (level) {
+    case GP_LOG_ERROR: levelName = "error"; break;
+    case GP_LOG_VERBOSE: levelName = "verbose"; break;
+    case GP_LOG_DEBUG: levelName = "debug"; break;
+    case GP_LOG_DATA: levelName = "data"; break;
+    }
+    qDebug("gphoto2[%s/%s] %s", levelName, domain ? domain : "", str);
+}
+
 QString joinCameraPath(const QString &parent, const QString &child)
 {
     if (parent.endsWith(QLatin1Char('/')))
@@ -136,6 +153,12 @@ void unmountGvfsForCamera(const QString &portPath, const QString &model)
     }
 }
 } // namespace
+
+void GPhotoSource::enableLogging()
+{
+    if (gphotoLogId < 0)
+        gphotoLogId = gp_log_add_func(GP_LOG_VERBOSE, &onGPhotoLog, nullptr);
+}
 
 QString GPhotoSource::makeUri(const QString &model, const QString &portPath)
 {
@@ -349,13 +372,7 @@ Result<QStringList> GPhotoSource::listSubfolders(const QString &folder) const
 
 bool GPhotoSource::isIgnoredName(const QString &name, const ScanOptions &options) const
 {
-    if (name.startsWith(QLatin1String(".Trash"), Qt::CaseInsensitive))
-        return true;
-    for (const QString &skip : options.ignoredPaths) {
-        if (name.compare(skip, Qt::CaseInsensitive) == 0)
-            return true;
-    }
-    return false;
+    return isIgnoredPath(QString(), name, options);
 }
 
 Status GPhotoSource::findTargets(const QString &current,
@@ -420,6 +437,19 @@ Status GPhotoSource::walkCameraFolder(const QString &startFolder,
 
         const QString sub = folder == QLatin1String("/") ? QString{} : folder.mid(1);
         const int count = gp_list_count(files);
+        bool hasNoMedia = false;
+        for (int i = 0; i < count; ++i) {
+            const char *checkName = nullptr;
+            if (gp_list_get_name(files, i, &checkName) == 0 && checkName
+                && qstrcmp(checkName, ".nomedia") == 0) {
+                hasNoMedia = true;
+                break;
+            }
+        }
+        if (hasNoMedia) {
+            gp_list_unref(files);
+            continue;
+        }
         for (int i = 0; i < count; ++i) {
             if (cancelled.load(std::memory_order_relaxed)) {
                 gp_list_unref(files);
@@ -434,8 +464,17 @@ Status GPhotoSource::walkCameraFolder(const QString &startFolder,
 
             // Skip non-media junk (Thumbs.db, etc.) before spending a USB roundtrip on get_info.
             if (!fileKindForExtension(ext).has_value()
-                && sidecarKindForExtension(ext) == SidecarKind::None)
+                && sidecarKindForExtension(ext) == SidecarKind::None) {
+                if (options.includeUnhandledFiles) {
+                    RemoteFile entry;
+                    entry.id = joinCameraPath(folder, name);
+                    entry.name = name;
+                    entry.subfolder = sub;
+                    entry.size = -1;
+                    out.push_back(std::move(entry));
+                }
                 continue;
+            }
 
             CameraFileInfo info{};
             lastError_.clear();

@@ -37,6 +37,7 @@ struct DownloadSettings {
     bool verifyMd5 = false;
     bool synchronizeRawJpeg = false;
     bool moveSourceFiles = false;
+    bool warnFsMetadataError = false;
     qint64 chunkSize = 1024 * 1024;
     QString jobCode;
     // Optional per-file Job Codes keyed by DeviceFile::sourcePath().
@@ -100,12 +101,16 @@ public:
     // Optional downloaded-files history database; successful downloads are recorded here.
     void setHistory(DownloadedSQL *history) { history_ = history; }
 
+    // Optional pause flag; while true, transfers wait without consuming progress.
+    void setPauseFlag(const std::atomic_bool *flag) { pauseFlag_ = flag; }
+
 private:
     void initialiseSequenceUsage();
 
     DownloadSettings settings_;
     MetadataProvider metadataProvider_;
     DownloadedSQL *history_ = nullptr;
+    const std::atomic_bool *pauseFlag_ = nullptr;
     SyncRawJpeg syncRawJpeg_;
     bool usesSessionSequenceNo_ = false;
     bool usesSequenceLetter_ = false;

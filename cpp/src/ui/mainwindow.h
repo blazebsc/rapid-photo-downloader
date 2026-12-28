@@ -62,6 +62,7 @@ private slots:
     void selectNone();
     void updateSelectionSummary();
     void startDownload();
+    void onDownloadButtonClicked();
     void cancelDownload();
     void showAbout();
     void showDidYouKnow();
@@ -140,6 +141,15 @@ private:
     void onGridContextMenu(const QPoint &pos);
     void applyJobCodeToSelection(const QString &jobCode);
     bool askJobCode(bool onDownload, QString *code);
+    bool confirmWarnDownloadingAll();
+    bool confirmBackupWarnings(const QVector<DownloadTask> &tasks);
+    bool validateDownloadFolders(const QVector<DownloadTask> &tasks);
+    void togglePauseDownload();
+    void handleCompletedDownloadsOnNewDevice();
+    void checkMissingLibraries();
+    void checkShowSystemFolders();
+    void handleDeviceIgnore(const QString &uri, bool permanently);
+    void handleDeviceRescan(const QString &uri);
     void scheduleSurveyPrompt();
     void promptForSurvey();
     void launchVersionCheck(bool silent);
@@ -214,6 +224,10 @@ private:
     QHash<QString, int> thumbTotalBySource_;
     QHash<QString, int> thumbDoneBySource_;
     QSet<QString> downloadSourceUris_;
+    std::shared_ptr<std::atomic_bool> downloadPauseFlag_;
+    bool downloadPaused_ = false;
+    bool initialDeviceRefreshDone_ = false;
+    QSet<QString> temporarilyIgnoredUris_;
     bool promptSurveyAfterDownload_ = false;
     QPointer<DidYouKnowDialog> tipDialog_;
     QPointer<ErrorReportDialog> errorReportDialog_;

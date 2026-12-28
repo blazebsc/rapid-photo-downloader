@@ -54,7 +54,8 @@ DownloadedSQL *AppCore::history()
 
 QVector<DeviceInfo> AppCore::discoverDevices()
 {
-    QVector<DeviceInfo> all = ::discoverDevices();
+    QVector<DeviceInfo> all =
+        ::discoverDevices(prefs_->value(QStringLiteral("only_external_mounts")).toBool());
     // Filter by preferences (blacklists/whitelist, device autodetection).
     const QStringList volumeWhitelist = prefs_->volumeWhitelist();
     const QStringList volumeBlacklist = prefs_->volumeBlacklist();
@@ -93,7 +94,8 @@ ScanResult AppCore::scan(const QString &uriOrPath, bool readMetadata,
         return result;
     }
     Scanner scanner(history(), exifTool());
-    const ScanOptions scanOptions = Scanner::scanOptionsFromPreferences(*prefs_);
+    ScanOptions scanOptions = Scanner::scanOptionsFromPreferences(*prefs_);
+    scanOptions.ignoreOtherPhotoTypes = options_.ignoreOtherPhotoTypes;
     const int tzResolution =
         prefs_->ignoreTimeZoneChanges() ? prefs_->timeZoneOffsetResolution() : 0;
     return scanner.scanDevice(**opened.value, scanOptions, readMetadata, cancelled, tzResolution);
@@ -118,6 +120,8 @@ DownloadSettings AppCore::downloadSettings(const QString &jobCode) const
     settings.verifyMd5 = prefs_->verifyFile();
     settings.synchronizeRawJpeg = prefs_->mustSynchronizeRawJpg();
     settings.moveSourceFiles = prefs_->moveFiles();
+    settings.warnFsMetadataError =
+        prefs_->value(QStringLiteral("warn_fs_metadata_error")).toBool();
     settings.jobCode = jobCode.isEmpty() ? prefs_->mostRecentJobCode() : jobCode;
     settings.sessionSequenceBase = sessionSequenceBase_;
     settings.sequenceLetterBase = sequenceLetterBase_;
@@ -153,10 +157,17 @@ DownloadSummary AppCore::download(const QString &uriOrPath, const QVector<Device
     settings.jobCodesBySourcePath = fileJobCodes;
 
     ExifToolProcess *et = exifTool();
-    Downloader downloader(settings, [et](const QString &tempPath, const DeviceFile &file) {
-        return readFileMetadata(tempPath, file.kind, et);
-    });
+    const bool forceExifTool = prefs_->value(QStringLiteral("force_exiftool")).toBool();
+    const bool forceExifToolVideo =
+        prefs_->value(QStringLiteral("force_exiftool_video")).toBool();
+    Downloader downloader(settings,
+                          [et, forceExifTool, forceExifToolVideo](const QString &tempPath,
+                                                                 const DeviceFile &file) {
+                              return readFileMetadata(tempPath, file.kind, et, forceExifTool,
+                                                      forceExifToolVideo);
+                          });
     downloader.setHistory(history());
+    downloader.setPauseFlag(pauseFlag_);
 
     Downloader::BatchProgressFn batchProgress;
     if (progress) {
@@ -215,6 +226,7 @@ DownloadSummary AppCore::download(const QString &uriOrPath, const QVector<Device
                 to.writeFdoThumbnails = true;
                 to.generateFdo256 = true;
                 to.exifTool = et;
+                to.forceExifTool = forceExifTool;
                 const QFileInfo fi(download.finalPath);
                 outcome.postDownloadThumbnail = thumbnailer_->generate(
                     download.finalPath, download.kind, fi.size(), fi.lastModified(), to);

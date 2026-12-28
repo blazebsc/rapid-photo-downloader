@@ -57,5 +57,7 @@
     <file>assets/report/critical.svg</file>
     <file>assets/report/error.svg</file>
     <file>assets/report/warning.svg</file>
+    <file>assets/rapid-photo-downloader.svg</file>
+    <file>assets/splashscreen.png</file>
 </qresource>
 </RCC>

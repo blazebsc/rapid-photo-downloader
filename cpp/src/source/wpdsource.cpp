@@ -115,13 +115,7 @@ QDateTime variantToDateTime(const PROPVARIANT &pv)
 
 bool isIgnoredFolderName(const QString &name, const ScanOptions &options)
 {
-    if (name.startsWith(QLatin1String(".Trash"), Qt::CaseInsensitive))
-        return true;
-    for (const QString &skip : options.ignoredPaths) {
-        if (name.compare(skip, Qt::CaseInsensitive) == 0)
-            return true;
-    }
-    return false;
+    return isIgnoredPath(QString(), name, options);
 }
 
 QByteArray readStreamBytes(IStream *stream, qint64 maxBytes = 16 * 1024 * 1024)
@@ -440,6 +434,14 @@ Result<QVector<RemoteFile>> WpdSource::listFiles(const ScanOptions &options,
                 const QString ext = extractExtension(name);
                 if (!fileKindForExtension(ext).has_value()
                     && sidecarKindForExtension(ext) == SidecarKind::None) {
+                    if (options.includeUnhandledFiles) {
+                        RemoteFile entry;
+                        entry.id = objectId;
+                        entry.name = name;
+                        entry.subfolder = subfolder;
+                        entry.size = -1;
+                        out.push_back(std::move(entry));
+                    }
                     values->Release();
                     continue;
                 }

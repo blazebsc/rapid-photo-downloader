@@ -55,6 +55,7 @@ public:
         QString fdoBaseDir;           // empty => default freedesktop cache path
         bool saveFdoThumbnailsOnDownload = true;
         bool openExifTool = true;
+        bool ignoreOtherPhotoTypes = false;
     };
 
     AppCore();
@@ -65,6 +66,8 @@ public:
     ExifToolProcess *exifTool();
     DownloadedSQL *history();
     Thumbnailer &thumbnailer() { return *thumbnailer_; }
+
+    void setPauseFlag(const std::atomic_bool *flag) { pauseFlag_ = flag; }
 
     QVector<DeviceInfo> discoverDevices();
 
@@ -94,4 +97,5 @@ private:
     std::unique_ptr<Thumbnailer> thumbnailer_;
     int sessionSequenceBase_ = 0;
     int sequenceLetterBase_ = -1;
+    const std::atomic_bool *pauseFlag_ = nullptr;
 };

@@ -32,7 +32,22 @@ struct ScanOptions {
     QStringList ignoredPaths = {QStringLiteral(".Trash"), QStringLiteral(".thumbnails"),
                                 QStringLiteral("THMBNL"), QStringLiteral("__MACOSX"),
                                 QStringLiteral("Screenshots")};
+    bool useRegexIgnoredPaths = false;
+    bool ignoreOtherPhotoTypes = false; // --ignore-other-photo-file-types (TIF/MPO etc.)
+    bool includeUnhandledFiles = false; // enumerate non-media files for warnings
+    bool warnUnhandledFiles = true;
+    QStringList ignoredUnhandledExtensions;
+    bool forceExifTool = false;
+    bool forceExifToolVideo = false;
 };
+
+struct ScanExtras {
+    QStringList unhandledFiles;
+    QStringList zeroLengthFiles;
+};
+
+// True when a folder/file name matches ignoredPaths (or regex ignored paths).
+bool isIgnoredPath(const QString &subfolder, const QString &name, const ScanOptions &options);
 
 struct RemoteFile {
     QString id;       // Opaque per-device handle understood by readChunk()/download()
@@ -106,7 +121,8 @@ public:
     // Non-virtual pipeline: enumerates via listFiles(), drops ignored folders and zero-byte
     // files, classifies photo/video, and attaches sidecars. Shared by every backend.
     Result<QVector<DeviceFile>> scan(const ScanOptions &options,
-                                     const std::atomic_bool &cancelled) const;
+                                     const std::atomic_bool &cancelled,
+                                     ScanExtras *extras = nullptr) const;
 
     // Streams chunks from readChunk() into an atomic QSaveFile, verifies byte count,
     // computes optional MD5 (hex digest returned, empty when verifyMd5 is false), and
@@ -117,7 +133,8 @@ public:
                                         const std::atomic_bool &cancelled,
                                         bool verifyMd5 = false,
                                         qint64 chunkSize = 1024 * 1024,
-                                        ProgressFn onProgress = {}) const;
+                                        ProgressFn onProgress = {},
+                                        const std::atomic_bool *paused = nullptr) const;
 
 protected:
     // Enumerates raw media and sidecar files below the device root. Non-media junk

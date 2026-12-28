@@ -32,11 +32,15 @@ QDateTime parseFlexibleDateTime(const QString &value);
 // process is started for this call when needed. Missing Exiv2/libmediainfo/ExifTool are
 // handled gracefully with fallbacks.
 ExtractedMetadata extractMetadata(const QString &filePath, FileKind kind,
-                                  ExifToolProcess *exifTool = nullptr);
+                                  ExifToolProcess *exifTool = nullptr,
+                                  bool forceExifTool = false,
+                                  bool forceExifToolVideo = false);
 
 // Convenience wrapper returning only the naming-related fields.
 FileMetadata readFileMetadata(const QString &filePath, FileKind kind,
-                              ExifToolProcess *exifTool = nullptr);
+                              ExifToolProcess *exifTool = nullptr,
+                              bool forceExifTool = false,
+                              bool forceExifToolVideo = false);
 
 // Photo formats where the Python app uses ExifTool rather than Exiv2 for metadata strings.
 bool photoPrefersExifTool(const QString &extensionLower);

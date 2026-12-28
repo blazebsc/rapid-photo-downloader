@@ -37,6 +37,8 @@ struct ScanResult {
     qint64 videoSize = 0;
     qint64 capacityBytes = -1;
     qint64 freeBytes = -1;
+    QStringList unhandledFiles;
+    QStringList zeroLengthFiles;
     bool cancelled = false;
     QString error;
 

@@ -9,21 +9,52 @@
 #include <QFileDevice>
 #include <QFileInfo>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSaveFile>
+#include <QThread>
 
-namespace {
-bool isIgnoredFolder(const QString &subfolder, const QStringList &ignoredPaths)
+bool isIgnoredPath(const QString &subfolder, const QString &name, const ScanOptions &options)
 {
-    const QStringList parts = subfolder.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    const QString path = subfolder.isEmpty() ? name : subfolder + QLatin1Char('/') + name;
+    const QStringList parts = path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
     for (const QString &part : parts) {
         if (part.startsWith(QLatin1String(".Trash"), Qt::CaseInsensitive))
             return true;
-        for (const QString &ignored : ignoredPaths) {
-            if (part.compare(ignored, Qt::CaseInsensitive) == 0)
+    }
+    if (options.ignoredPaths.isEmpty()
+        || (options.ignoredPaths.size() == 1 && options.ignoredPaths.first().isEmpty())) {
+        return false;
+    }
+    if (options.useRegexIgnoredPaths) {
+        for (const QString &pattern : options.ignoredPaths) {
+            if (pattern.isEmpty())
+                continue;
+            QRegularExpression re(pattern);
+            if (!re.isValid())
+                continue;
+            if (re.match(QLatin1Char('/') + path).hasMatch()
+                || re.match(name).hasMatch())
                 return true;
         }
+        return false;
+    }
+    const QString withSlash = QLatin1Char('/') + path;
+    for (const QString &ignored : options.ignoredPaths) {
+        if (ignored.isEmpty())
+            continue;
+        QString needle = ignored;
+        if (!needle.startsWith(QLatin1Char('/')))
+            needle.prepend(QLatin1Char('/'));
+        if (withSlash.endsWith(needle, Qt::CaseInsensitive))
+            return true;
     }
     return false;
+}
+
+namespace {
+bool isIgnoredFolder(const QString &subfolder, const ScanOptions &options)
+{
+    return isIgnoredPath(QString(), subfolder, options);
 }
 
 QString baseNameOf(const QString &fileName)
@@ -53,7 +84,8 @@ const QVector<RemoteFile> *sidecarList(const QHash<SidecarKind, QVector<RemoteFi
 } // namespace
 
 Result<QVector<DeviceFile>> DeviceSource::scan(const ScanOptions &options,
-                                               const std::atomic_bool &cancelled) const
+                                               const std::atomic_bool &cancelled,
+                                               ScanExtras *extras) const
 {
     auto listed = listFiles(options, cancelled);
     if (!listed.ok()) {
@@ -67,24 +99,31 @@ Result<QVector<DeviceFile>> DeviceSource::scan(const ScanOptions &options,
     QVector<RemoteFile> media;
 
     for (const RemoteFile &entry : *listed.value) {
-        if (isIgnoredFolder(entry.subfolder, options.ignoredPaths))
+        if (!entry.subfolder.isEmpty() && isIgnoredFolder(entry.subfolder, options))
             continue;
-
         const QString ext = extractExtension(entry.name);
-        if (fileKindForExtension(ext).has_value()) {
+        const auto kindForExt = fileKindForExtension(ext);
+        if (kindForExt.has_value()) {
+            if (options.ignoreOtherPhotoTypes && extensionType(ext) == ExtensionType::OtherPhoto)
+                continue;
             media.push_back(entry);
         } else if (const SidecarKind sidecarKind = sidecarKindForExtension(ext);
                    sidecarKind != SidecarKind::None) {
             const QString key = entry.subfolder + QLatin1Char('\n') + baseNameOf(entry.name).toCaseFolded();
             sidecars[key][sidecarKind].push_back(entry);
+        } else if (extras) {
+            extras->unhandledFiles.append(entry.sourcePath());
         }
     }
 
     QVector<DeviceFile> files;
     files.reserve(media.size());
     for (const RemoteFile &entry : media) {
-        if (entry.size <= 0)
+        if (entry.size <= 0) {
+            if (extras)
+                extras->zeroLengthFiles.append(entry.sourcePath());
             continue; // Zero-length files are never downloaded (scan.py rule)
+        }
 
         if (cancelled.load(std::memory_order_relaxed))
             return Result<QVector<DeviceFile>>::cancelled();
@@ -148,7 +187,8 @@ Result<QByteArray> DeviceSource::download(const RemoteFile &file,
                                           const std::atomic_bool &cancelled,
                                           bool verifyMd5,
                                           qint64 chunkSize,
-                                          ProgressFn onProgress) const
+                                          ProgressFn onProgress,
+                                          const std::atomic_bool *paused) const
 {
     if (chunkSize <= 0)
         chunkSize = 1024 * 1024;
@@ -167,6 +207,13 @@ Result<QByteArray> DeviceSource::download(const RemoteFile &file,
 
     qint64 totalRead = 0;
     while (file.size < 0 || totalRead < file.size) {
+        while (paused && paused->load(std::memory_order_relaxed)) {
+            if (cancelled.load(std::memory_order_relaxed)) {
+                out.cancelWriting();
+                return Result<QByteArray>::cancelled();
+            }
+            QThread::msleep(50);
+        }
         if (cancelled.load(std::memory_order_relaxed)) {
             out.cancelWriting();
             return Result<QByteArray>::cancelled();

@@ -7,6 +7,7 @@
 #include <QDate>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -21,6 +22,8 @@
 #include <QNetworkRequest>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScrollArea>
+#include <QStackedWidget>
 #include <QSettings>
 #include <QStyle>
 #include <QTextBlock>
@@ -239,6 +242,113 @@ void DidYouKnowDialog::closeEvent(QCloseEvent *event)
     settings.endGroup();
     event->accept();
     QDialog::closeEvent(event);
+}
+
+// ---------------------------------------------------------------------------
+// AboutDialog
+// ---------------------------------------------------------------------------
+
+AboutDialog::AboutDialog(QWidget *parent)
+    : QDialog(parent)
+{
+    setObjectName(QStringLiteral("AboutDialog"));
+    setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
+    setStyleSheet(QStringLiteral("QDialog#AboutDialog { background-image: url(:/assets/splashscreen.png); }"));
+    setFixedSize(600, 400);
+
+    auto *mainLayout = new QVBoxLayout(this);
+    mainLayout->setContentsMargins(0, 0, 0, 0);
+
+    auto *version = new QLabel(QStringLiteral("0.9.38a1.dev1"), this);
+    version->setFixedHeight(35);
+    version->setStyleSheet(QStringLiteral("QLabel { padding-left: 16px; color: black; }"));
+    mainLayout->addSpacing(45);
+    mainLayout->addWidget(version);
+
+    stack_ = new QStackedWidget(this);
+    stack_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+    const QString linkStyle = QStringLiteral("style=\"color: white;\"");
+    auto *aboutPage = new QWidget;
+    auto *aboutLayout = new QVBoxLayout(aboutPage);
+    aboutLayout->setContentsMargins(0, 0, 0, 0);
+    aboutLayout->addSpacing(65);
+    auto *aboutLabel = new QLabel(
+        QStringLiteral("<div style=\"color: white; background-color: rgba(0,0,0,130); "
+                       "padding: 6px 6px 6px 16px;\">"
+                       "Copyright &copy; 2007-2026 Damon Lynch.<br><br>"
+                       "<a href=\"https://damonlynch.net/rapid\" %1>damonlynch.net/rapid</a>"
+                       "<br><br>This program comes with absolutely no warranty.<br>"
+                       "See the <a href=\"https://www.gnu.org/licenses/gpl-3.0.html\" %1>"
+                       "GNU General Public License, version 3 or later</a> for details.</div>")
+            .arg(linkStyle));
+    aboutLabel->setOpenExternalLinks(true);
+    aboutLabel->setTextFormat(Qt::RichText);
+    aboutLayout->addWidget(aboutLabel, 0, Qt::AlignLeft);
+    aboutLayout->addStretch(1);
+    stack_->addWidget(aboutPage);
+
+    auto makeScrollPage = [&](const QString &html) {
+        auto *scroll = new QScrollArea(this);
+        scroll->setStyleSheet(QStringLiteral(
+            "QScrollArea { background-color: rgba(0,0,0,130); border: 0px; }"));
+        auto *label = new QLabel(html);
+        label->setTextFormat(Qt::RichText);
+        label->setOpenExternalLinks(true);
+        label->setWordWrap(true);
+        label->setStyleSheet(QStringLiteral(
+            "QLabel { color: white; padding: 6px 6px 6px 16px; background: transparent; }"));
+        QFont f = font();
+        f.setPointSize(qMax(6, f.pointSize() - 2));
+        label->setFont(f);
+        scroll->setWidget(label);
+        return scroll;
+    };
+    auto *creditsPage = makeScrollPage(
+        QStringLiteral("<div style=\"background-color: rgba(0,0,0,130); padding: 10px 10px 10px 16px;\">"
+                       "Rapid Photo Downloader C++/Qt6 port.<br><br>"
+                       "Credits: Damon Lynch (original author), contributors, translators, "
+                       "and the open source libraries Exiv2, ExifTool, MediaInfo, libheif, "
+                       "LibRaw, libgphoto2 and Qt.<br><br>"
+                       "Icons and artwork: Vincent Le Moign, The Pictographers, Enes Dal, "
+                       "Icons Solid, Icon Coon, Dmitriy Bunin, Pixel perfect.</div>"));
+    stack_->addWidget(creditsPage);
+    auto *translatorsPage = makeScrollPage(
+        QStringLiteral("<div style=\"background-color: rgba(0,0,0,130); padding: 10px 10px 10px 16px;\">"
+                       "Rapid Photo Downloader is translated into many languages by "
+                       "community volunteers. See the project's translation files for "
+                       "the full list of translators.</div>"));
+    stack_->addWidget(translatorsPage);
+    mainLayout->addWidget(stack_, 1);
+
+    auto *buttonRow = new QWidget(this);
+    auto *buttonLayout = new QHBoxLayout(buttonRow);
+    buttonLayout->setContentsMargins(16, 16, 16, 16);
+    auto *buttons = new QDialogButtonBox(buttonRow);
+    QPushButton *closeButton = buttons->addButton(QDialogButtonBox::Close);
+    creditsButton_ = buttons->addButton(QObject::tr("Credits"), QDialogButtonBox::HelpRole);
+    translatorsButton_ = buttons->addButton(QObject::tr("Translators"), QDialogButtonBox::ResetRole);
+    creditsButton_->setCheckable(true);
+    translatorsButton_->setCheckable(true);
+    closeButton->setDefault(true);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(creditsButton_, &QPushButton::clicked, this, [this]() {
+        translatorsButton_->setChecked(false);
+        showPage(creditsButton_->isChecked() ? 1 : 0);
+    });
+    connect(translatorsButton_, &QPushButton::clicked, this, [this]() {
+        creditsButton_->setChecked(false);
+        showPage(translatorsButton_->isChecked() ? 2 : 0);
+    });
+    buttonLayout->addWidget(buttons);
+    mainLayout->addWidget(buttonRow);
+}
+
+void AboutDialog::showPage(int index)
+{
+    if (!stack_)
+        return;
+    stack_->setCurrentIndex(index);
 }
 
 // ---------------------------------------------------------------------------
@@ -573,4 +683,60 @@ void checkForNewVersion(QWidget *parent, const Preferences &prefs, bool silent)
                                          .arg(current));
         }
     });
+}
+
+
+RememberResult showRememberDialog(QWidget *parent, const QString &title,
+                                  const QString &message, const QString &rememberText,
+                                  bool yesNo, const QString &iconResource)
+{
+    RememberResult result;
+    QDialog dialog(parent);
+    dialog.setWindowTitle(title.isEmpty() ? QObject::tr("Rapid Photo Downloader") : title);
+
+    auto *grid = new QGridLayout(&dialog);
+    grid->setSpacing(11);
+    grid->setContentsMargins(11, 11, 11, 11);
+
+    auto *iconLabel = new QLabel(&dialog);
+    const QPixmap pixmap = QIcon(iconResource).pixmap(QSize(48, 48));
+    iconLabel->setPixmap(pixmap);
+    iconLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+
+    auto *messageLabel = new QLabel(message, &dialog);
+    messageLabel->setWordWrap(true);
+    messageLabel->setTextFormat(message.contains(QLatin1String("<")) ? Qt::RichText
+                                                                     : Qt::PlainText);
+    messageLabel->setOpenExternalLinks(true);
+    messageLabel->setMinimumWidth(360);
+
+    QCheckBox *remember = nullptr;
+    if (!rememberText.isEmpty()) {
+        remember = new QCheckBox(rememberText, &dialog);
+        remember->setChecked(false);
+    }
+
+    auto *buttons = new QDialogButtonBox(&dialog);
+    if (yesNo) {
+        buttons->addButton(QDialogButtonBox::Yes);
+        buttons->addButton(QDialogButtonBox::No);
+        if (QPushButton *no = buttons->button(QDialogButtonBox::No))
+            no->setDefault(true);
+    } else {
+        buttons->addButton(QDialogButtonBox::Ok);
+        if (QPushButton *ok = buttons->button(QDialogButtonBox::Ok))
+            ok->setDefault(true);
+    }
+
+    grid->addWidget(iconLabel, 0, 0, 2, 1);
+    grid->addWidget(messageLabel, 0, 1, 1, 1);
+    if (remember)
+        grid->addWidget(remember, 1, 1, 1, 1);
+    grid->addWidget(buttons, 2, 0, 1, 2);
+
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    result.accepted = dialog.exec() == QDialog::Accepted;
+    result.remember = remember && remember->isChecked();
+    return result;
 }

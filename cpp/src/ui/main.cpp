@@ -26,6 +26,9 @@
 #include "core/preferences.h"
 #include "ui/mainwindow.h"
 #include "ui/theme.h"
+#ifdef RPD_HAS_GPHOTO2
+#include "source/gphotosource.h"
+#endif
 
 #if defined(Q_OS_UNIX)
 #include <csignal>
@@ -196,27 +199,34 @@ int main(int argc, char *argv[])
         QStringLiteral("Downloads, renames and backs up photos and videos from cameras, "
                        "phones, memory cards and other devices."));
     parser.addHelpOption();
-    parser.addVersionOption();
+    parser.addOption(QCommandLineOption(QStringLiteral("version"),
+                                        QStringLiteral("Displays version information.")));
     parser.addOption({QStringLiteral("detailed-version"),
                       QStringLiteral("Show version numbers of program and libraries and exit.")});
-    parser.addOption({QStringLiteral("extensions"),
-                      QStringLiteral("List recognized photo and video extensions and exit.")});
+    parser.addOption(QCommandLineOption(
+        {QStringLiteral("e"), QStringLiteral("extensions")},
+        QStringLiteral("List recognized photo and video extensions and exit.")));
     parser.addOption({QStringLiteral("photo-renaming"),
                       QStringLiteral("Turn photo renaming on or off."), QStringLiteral("on|off")});
     parser.addOption({QStringLiteral("video-renaming"),
                       QStringLiteral("Turn video renaming on or off."), QStringLiteral("on|off")});
-    parser.addOption({QStringLiteral("a"), QStringLiteral("Turn device auto detection on or off."),
-                      QStringLiteral("on|off")});
-    parser.addOption({QStringLiteral("t"), QStringLiteral("Turn downloading from This Computer on or off."),
-                      QStringLiteral("on|off")});
+    parser.addOption(QCommandLineOption(
+        {QStringLiteral("a"), QStringLiteral("auto-detect")},
+        QStringLiteral("Turn device auto detection on or off."), QStringLiteral("on|off")));
+    parser.addOption(QCommandLineOption(
+        {QStringLiteral("t"), QStringLiteral("this-computer")},
+        QStringLiteral("Turn downloading from This Computer on or off."),
+        QStringLiteral("on|off")));
     parser.addOption({QStringLiteral("this-computer-location"),
                       QStringLiteral("Folder on this computer to download from."), QStringLiteral("PATH")});
     parser.addOption({QStringLiteral("photo-destination"),
                       QStringLiteral("Where photos are downloaded to."), QStringLiteral("PATH")});
     parser.addOption({QStringLiteral("video-destination"),
                       QStringLiteral("Where videos are downloaded to."), QStringLiteral("PATH")});
-    parser.addOption({QStringLiteral("backup"),
-                      QStringLiteral("Turn backing up photos and videos on or off."), QStringLiteral("on|off")});
+    parser.addOption(QCommandLineOption(
+        {QStringLiteral("b"), QStringLiteral("backup")},
+        QStringLiteral("Turn backing up photos and videos on or off."),
+        QStringLiteral("on|off")));
     parser.addOption({QStringLiteral("backup-auto-detect"),
                       QStringLiteral("Turn automatic backup device detection on or off."), QStringLiteral("on|off")});
     parser.addOption({QStringLiteral("photo-backup-identifier"),
@@ -251,12 +261,18 @@ int main(int argc, char *argv[])
                       QStringLiteral("Color theme: system, light or dark."), QStringLiteral("mode")});
     parser.addOption({QStringLiteral("force-system-theme"),
                       QStringLiteral("Use system Qt theme instead of the built-in theme.")});
-    parser.addOption({QStringLiteral("verbose"), QStringLiteral("Verbose output.")});
+    parser.addOption(QCommandLineOption(
+        {QStringLiteral("v"), QStringLiteral("verbose")}, QStringLiteral("Verbose output.")));
     parser.addOption({QStringLiteral("debug"), QStringLiteral("Debug output.")});
     parser.addPositionalArgument(QStringLiteral("path"),
                                  QStringLiteral("Device or folder path to select."),
                                  QStringLiteral("[path]"));
     parser.process(app);
+
+    if (parser.isSet(QStringLiteral("version"))) {
+        std::printf("Rapid Photo Downloader %s\n", qPrintable(kVersion));
+        return 0;
+    }
 
     if (parser.isSet(QStringLiteral("detailed-version"))) {
         std::printf("Rapid Photo Downloader %s (C++/Qt6)\n", qPrintable(kVersion));
@@ -402,15 +418,6 @@ int main(int argc, char *argv[])
         if (themeModes().contains(themeMode))
             prefs.setValue(QStringLiteral("theme"), themeMode);
     }
-    if (parser.isSet(QStringLiteral("ignore-other-photo-file-types"))) {
-        QStringList exts = prefs.value(QStringLiteral("ignore_unhandled_file_exts")).toStringList();
-        for (const QString &e : {QStringLiteral("TIF"), QStringLiteral("TIFF"), QStringLiteral("MPO")}) {
-            if (!exts.contains(e))
-                exts.append(e);
-        }
-        prefs.setValue(QStringLiteral("ignore_unhandled_file_exts"), exts);
-    }
-
     QString initialPath;
     if (!parser.positionalArguments().isEmpty()) {
         initialPath = parser.positionalArguments().first();
@@ -420,10 +427,21 @@ int main(int argc, char *argv[])
                          "an option for device auto detection or a path on \"This Computer\".\n");
             return 1;
         }
-        if (!initialPath.startsWith(QLatin1String("/media/"))
-            && !initialPath.startsWith(QLatin1String("/run/media/"))
-            && !initialPath.startsWith(QLatin1String("/run/user/"))) {
+        const bool mediaPath =
+            initialPath.startsWith(QLatin1String("/media/"))
+            || initialPath.startsWith(QLatin1String("/run/media/"))
+            || initialPath.startsWith(QLatin1String("/run/user/"))
+            || initialPath.startsWith(QLatin1String("gphoto2://"))
+            || initialPath.startsWith(QLatin1String("wpd://"))
+            || initialPath.startsWith(QLatin1String("icdevice://"));
+        if (mediaPath) {
+            prefs.setValue(QStringLiteral("device_autodetection"), true);
+            prefs.setValue(QStringLiteral("this_computer_source"), false);
+        } else {
             prefs.setValue(QStringLiteral("device_autodetection"), false);
+            prefs.setValue(QStringLiteral("this_computer_source"), true);
+            prefs.setValue(QStringLiteral("this_computer_path"),
+                           QDir(initialPath).absolutePath());
         }
     }
     prefs.sync();
@@ -436,6 +454,10 @@ int main(int argc, char *argv[])
         return 0;
     }
     setupLogging();
+#ifdef RPD_HAS_GPHOTO2
+    if (parser.isSet(QStringLiteral("log-gphoto2")))
+        GPhotoSource::enableLogging();
+#endif
 #if defined(Q_OS_UNIX)
     installSignalHandlers(app);
 #endif
@@ -446,8 +468,9 @@ int main(int argc, char *argv[])
     else if (parser.isSet(QStringLiteral("verbose")))
         gConsoleLevel = 1;
 
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/assets/rapid-photo-downloader.svg")));
 #ifdef RPD_SOURCE_DATA_DIR
-    {
+    if (QApplication::windowIcon().isNull()) {
         const QString iconPath = QStringLiteral(
             RPD_SOURCE_DATA_DIR "/icons/256x256/apps/rapid-photo-downloader.png");
         if (QFileInfo::exists(iconPath))
@@ -459,6 +482,8 @@ int main(int argc, char *argv[])
         applyTheme(app, prefs.value(QStringLiteral("theme")).toString());
 
     AppCore::Options options;
+    options.ignoreOtherPhotoTypes =
+        parser.isSet(QStringLiteral("ignore-other-photo-file-types"));
     MainWindow window(options);
     if (!initialPath.isEmpty())
         window.selectPath(initialPath);

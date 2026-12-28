@@ -60,20 +60,15 @@ Result<QVector<RemoteFile>> FilesystemSource::listFiles(const ScanOptions &optio
             return Result<QVector<RemoteFile>>::cancelled();
 
         const auto [absDir, subfolder] = stack.takeLast();
+        if (!subfolder.isEmpty() && QFileInfo::exists(QDir(absDir).filePath(QStringLiteral(".nomedia"))))
+            continue;
         const QFileInfoList entries = QDir(absDir).entryInfoList(
             QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name);
 
         for (const QFileInfo &fi : entries) {
             const QString name = fi.fileName();
             if (fi.isDir()) {
-                bool ignored = name.startsWith(QLatin1String(".Trash"), Qt::CaseInsensitive);
-                for (const QString &skip : options.ignoredPaths) {
-                    if (name.compare(skip, Qt::CaseInsensitive) == 0) {
-                        ignored = true;
-                        break;
-                    }
-                }
-                if (!ignored) {
+                if (!isIgnoredPath(subfolder, name, options)) {
                     stack.push_back({fi.absoluteFilePath(),
                                      subfolder.isEmpty() ? name : subfolder + QLatin1Char('/') + name});
                 }
@@ -82,7 +77,8 @@ Result<QVector<RemoteFile>> FilesystemSource::listFiles(const ScanOptions &optio
 
             const QString ext = extractExtension(name);
             if (!fileKindForExtension(ext).has_value()
-                && sidecarKindForExtension(ext) == SidecarKind::None)
+                && sidecarKindForExtension(ext) == SidecarKind::None
+                && !options.includeUnhandledFiles)
                 continue;
 
             RemoteFile entry;

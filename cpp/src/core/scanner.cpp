@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QUuid>
 
@@ -13,7 +14,8 @@ namespace {
 constexpr qint64 kRemoteMetadataHeaderBytes = 2 * 1024 * 1024;
 
 ExtractedMetadata readRemoteHeaderMetadata(DeviceSource &source, const DeviceFile &file,
-                                           ExifToolProcess *et, const std::atomic_bool &cancelled)
+                                           ExifToolProcess *et, const std::atomic_bool &cancelled,
+                                           bool forceExifTool, bool forceExifToolVideo)
 {
     ExtractedMetadata result;
     if (!source.supportsPartialRead() || file.size == 0)
@@ -37,7 +39,7 @@ ExtractedMetadata readRemoteHeaderMetadata(DeviceSource &source, const DeviceFil
     if (!tempFile.open(QIODevice::WriteOnly) || tempFile.write(*bytes.value) != bytes.value->size())
         return result;
     tempFile.close();
-    result = extractMetadata(tempPath, file.kind, et);
+    result = extractMetadata(tempPath, file.kind, et, forceExifTool, forceExifToolVideo);
     return result;
 }
 } // namespace
@@ -56,6 +58,13 @@ ScanOptions Scanner::scanOptionsFromPreferences(const Preferences &prefs)
     else
         options.foldersToScan.clear();
     options.ignoredPaths = prefs.ignoredPaths();
+    options.useRegexIgnoredPaths = prefs.value(QStringLiteral("use_re_ignored_paths")).toBool();
+    options.warnUnhandledFiles = prefs.value(QStringLiteral("warn_unhandled_files")).toBool();
+    options.ignoredUnhandledExtensions =
+        prefs.value(QStringLiteral("ignore_unhandled_file_exts")).toStringList();
+    options.includeUnhandledFiles = options.warnUnhandledFiles;
+    options.forceExifTool = prefs.value(QStringLiteral("force_exiftool")).toBool();
+    options.forceExifToolVideo = prefs.value(QStringLiteral("force_exiftool_video")).toBool();
     return options;
 }
 
@@ -71,12 +80,28 @@ ScanResult Scanner::scanDevice(DeviceSource &source, const ScanOptions &options,
     scan.capacityBytes = info.capacityBytes;
     scan.freeBytes = info.freeBytes;
 
-    auto raw = source.scan(options, cancelled);
+    ScanExtras extras;
+    auto raw = source.scan(options, cancelled, &extras);
     if (!raw.ok()) {
         scan.cancelled = raw.isCancelled;
         if (!raw.isCancelled)
             scan.error = raw.error;
         return scan;
+    }
+    // Unhandled file warnings respect warn_unhandled_files and the extension exception list.
+    scan.zeroLengthFiles = extras.zeroLengthFiles;
+    if (options.warnUnhandledFiles) {
+        QStringList ignoredExts;
+        for (const QString &ext : options.ignoredUnhandledExtensions) {
+            const QString e = ext.trimmed().toUpper();
+            if (!e.isEmpty())
+                ignoredExts.append(e);
+        }
+        for (const QString &path : extras.unhandledFiles) {
+            const QString ext = extractExtension(path).toUpper();
+            if (!ignoredExts.contains(ext))
+                scan.unhandledFiles.append(path);
+        }
     }
 
     scan.files.reserve(raw.value->size());
@@ -91,10 +116,15 @@ ScanResult Scanner::scanDevice(DeviceSource &source, const ScanOptions &options,
 
         if (readMetadata) {
             const std::optional<QString> localPath = source.localPathFor(file);
-            if (localPath.has_value())
-                sf.extracted = extractMetadata(*localPath, file.kind, exifTool_);
-            else
-                sf.extracted = readRemoteHeaderMetadata(source, file, exifTool_, cancelled);
+            if (localPath.has_value()) {
+                sf.extracted = extractMetadata(*localPath, file.kind, exifTool_,
+                                               options.forceExifTool,
+                                               options.forceExifToolVideo);
+            } else {
+                sf.extracted = readRemoteHeaderMetadata(source, file, exifTool_, cancelled,
+                                                        options.forceExifTool,
+                                                        options.forceExifToolVideo);
+            }
             sf.metadata = sf.extracted.fields;
         }
 
